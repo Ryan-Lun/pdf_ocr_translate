@@ -18,6 +18,31 @@
 - Migration 或人工操作注意事項
 - 人工驗收結果
 
+## 0.9.2 - 2026-09-21
+
+### Fixed
+
+- 修正非 default 部門詞彙庫的 badge 因 `.glossary-library-badge` 的 `display` 規則覆蓋 HTML `hidden` 屬性而錯誤顯示。
+- 新增 `.glossary-library-badge[hidden] { display: none !important; }`，確保切換詞彙庫後 default badge 正確隱藏。
+
+### Validation
+
+- 詞彙庫管理與版本回歸測試通過。
+- JavaScript syntax check 與 `git diff --check` 通過。
+
+## 0.9.1 - 2026-09-21
+
+### Fixed
+
+- 修正部門詞彙庫管理頁面切換非 default 詞彙庫時仍顯示 default badge 的前端狀態問題。
+- 以 API 回傳的 `selected_library.is_default` 作為目前 badge 的唯一來源，避免舊列表狀態覆蓋正確值。
+- 透過版本號更新 static asset cache busting，避免瀏覽器或 Nginx 使用舊版 `glossary_manager.js`。
+
+### Validation
+
+- 已通過詞彙庫管理、版本與 API regression tests。
+- 已通過 JavaScript syntax check 與 `git diff --check`。
+
 ## 0.9.0 - 2026-09-21
 
 ### Added

@@ -585,6 +585,7 @@ body.has-global-nav:not(.home-hub) .shell {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  justify-content: center;
   flex-wrap: nowrap;
 }
 
@@ -611,11 +612,11 @@ body.has-global-nav:not(.home-hub) .shell {
 }
 
 .admin-col--workid {
-  width: 80px;
+  width: 70px;
 }
 
 .admin-col--name {
-  width: 148px;
+  width: 140px;
 }
 
 .admin-col--department {
@@ -627,20 +628,20 @@ body.has-global-nav:not(.home-hub) .shell {
 }
 
 .admin-col--status {
-  width: 70px;
+  width: 60px;
 }
 
 .admin-col--role {
-  width: 168px;
+  width: 160px;
 }
 
 .admin-col--created,
 .admin-col--login {
-  width: 112px;
+  width: 70px;
 }
 
 .admin-col--action {
-  width: 76px;
+  width: 70px;
 }
 
 .admin-col--center {
@@ -3528,6 +3529,126 @@ body.editor .thumbs {
   padding: 1.5rem 1.5rem 1.5rem;
 }
 
+.glossary-library-toolbar__topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.glossary-library-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.glossary-library-identity h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(1.25rem, 2vw, 1.55rem);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.glossary-library-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.glossary-library-badge[hidden] {
+  display: none !important;
+}
+
+.glossary-library-badge--active {
+  border-color: rgba(47, 143, 78, 0.3);
+  background: rgba(47, 143, 78, 0.1);
+  color: #218b45;
+}
+
+.glossary-library-badge--active::before {
+  width: 6px;
+  height: 6px;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.glossary-library-badge--inactive {
+  border-color: rgba(180, 76, 76, 0.25);
+  background: rgba(180, 76, 76, 0.08);
+  color: #a33f3f;
+}
+
+.glossary-library-badge--default {
+  background: #f5f7f9;
+}
+
+.glossary-export-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.glossary-export-menu__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 36px;
+  padding: 0.45rem 0.75rem;
+  border: 0;
+  border-radius: 6px;
+  background: #66717d;
+  color: #fff;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.glossary-export-menu__trigger:hover {
+  background: #4f5b67;
+}
+
+.glossary-export-menu__content {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  min-width: 160px;
+  padding: 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 8px 20px rgba(23, 35, 44, 0.13);
+}
+
+.glossary-export-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  padding: 0.65rem 0.7rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  /* font: inherit; */
+  text-align: left;
+}
+
+.glossary-export-menu__item:hover {
+  background: #f2f5f7;
+}
+
 .glossary-library-toolbar__main {
   display: flex;
   align-items: center;
@@ -3548,6 +3669,7 @@ body.editor .thumbs {
   font-weight: 750;
   white-space: nowrap;
   font-size: 1.35rem;
+  padding-bottom: 0.3rem;
 }
 
 .glossary-library-selector {
@@ -3713,6 +3835,11 @@ body.editor .thumbs {
 }
 
 @media (max-width: 900px) {
+  .glossary-library-toolbar__topline {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
   .glossary-library-toolbar__main,
   .glossary-library-picker {
     align-items: stretch;

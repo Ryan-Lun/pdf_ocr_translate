@@ -11,6 +11,11 @@ const glossaryEmptyEl = document.getElementById("glossaryEmpty");
 const systemGlossaryFileEl = document.getElementById("systemGlossaryFile");
 const exportSystemGlossaryBtn = document.getElementById("exportSystemGlossaryBtn");
 const exportGlossaryJsonBtn = document.getElementById("exportGlossaryJsonBtn");
+const glossaryExportMenuBtn = document.getElementById("glossaryExportMenuBtn");
+const glossaryExportMenu = document.getElementById("glossaryExportMenu");
+const selectedLibraryNameEl = document.getElementById("selectedLibraryName");
+const selectedLibraryStatusEl = document.getElementById("selectedLibraryStatus");
+const selectedLibraryDefaultEl = document.getElementById("selectedLibraryDefault");
 const previewSystemGlossaryBtn = document.getElementById("previewSystemGlossaryBtn");
 const applySystemGlossaryBtn = document.getElementById("applySystemGlossaryBtn");
 const systemImportStatusEl = document.getElementById("systemImportStatus");
@@ -55,6 +60,7 @@ const glossaryState = {
   pendingSystemImport: null,
   libraries: [],
   selectedLibraryId: null,
+  selectedLibrarySnapshot: null,
   libraryMode: "new",
   includeInactiveEntries: false,
   importPreviewLimits: {
@@ -372,10 +378,35 @@ function renderSystemImportPreview() {
 
 
 function getSelectedLibrary() {
+  if (glossaryState.selectedLibrarySnapshot
+      && Number(glossaryState.selectedLibrarySnapshot.id) === Number(glossaryState.selectedLibraryId)) {
+    return glossaryState.selectedLibrarySnapshot;
+  }
   return glossaryState.libraries.find((library) => Number(library.id) === Number(glossaryState.selectedLibraryId)) || null;
 }
 
+function isTrueFlag(value) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function renderSelectedLibraryIdentity() {
+  const library = getSelectedLibrary();
+  if (!selectedLibraryNameEl || !selectedLibraryStatusEl || !selectedLibraryDefaultEl) return;
+  if (!library) {
+    selectedLibraryNameEl.textContent = "各部門詞彙庫";
+    selectedLibraryStatusEl.textContent = "new";
+    selectedLibraryStatusEl.className = "glossary-library-badge";
+    selectedLibraryDefaultEl.hidden = true;
+    return;
+  }
+  selectedLibraryNameEl.textContent = library.name || "未命名詞彙庫";
+  selectedLibraryStatusEl.textContent = library.is_active ? "active" : "inactive";
+  selectedLibraryStatusEl.className = `glossary-library-badge ${library.is_active ? "glossary-library-badge--active" : "glossary-library-badge--inactive"}`;
+  selectedLibraryDefaultEl.hidden = !isTrueFlag(library.is_default);
+}
+
 function renderLibraryList() {
+  renderSelectedLibraryIdentity();
   if (!libraryListEl) return;
   libraryListEl.innerHTML = "";
   const libraries = Array.isArray(glossaryState.libraries) ? glossaryState.libraries : [];
@@ -399,9 +430,10 @@ function renderLibraryList() {
   libraries.forEach((library) => {
     const option = document.createElement("option");
     option.value = String(library.id);
-    const status = library.is_active ? "active" : "inactive";
-    const defaultLabel = library.is_default ? " / default" : "";
-    option.textContent = (library.name || "未命名詞彙庫") + " - " + (library.department_code || "-") + " (" + status + defaultLabel + ")";
+    // const status = library.is_active ? "active" : "inactive";
+    // const defaultLabel = isTrueFlag(library.is_default) ? " / default" : "";
+    // option.textContent = (library.name || "未命名詞彙庫") + " - " + (library.department_code || "-") + " (" + status + defaultLabel + ")";
+    option.textContent = (library.name || "未命名詞彙庫") + " - " + (library.department_code || "-");
     option.selected = Number(library.id) === Number(glossaryState.selectedLibraryId);
     libraryListEl.appendChild(option);
   });
@@ -465,6 +497,7 @@ function startNewLibrary() {
   if (!requireGlossaryWrite(setLibraryStatus)) return;
   activateGlossaryTab("settings");
   glossaryState.selectedLibraryId = null;
+  glossaryState.selectedLibrarySnapshot = null;
   glossaryState.libraryMode = "new";
   renderLibraryList();
   renderLibraryPanel();
@@ -751,6 +784,7 @@ function applyGlossaryPayload(payload) {
   glossaryState.libraries = Array.isArray(payload.libraries) ? payload.libraries : glossaryState.libraries;
   if (payload.selected_library?.id) {
     glossaryState.selectedLibraryId = payload.selected_library.id;
+    glossaryState.selectedLibrarySnapshot = { ...payload.selected_library };
     glossaryState.libraryMode = "edit";
   }
 }
@@ -974,8 +1008,30 @@ includeInactiveEntriesEl?.addEventListener("change", () => {
 });
 glossaryRefreshBtn?.addEventListener("click", loadGlossaryLibrary);
 glossaryNewBtn?.addEventListener("click", startNewGlossaryEntry);
-exportSystemGlossaryBtn?.addEventListener("click", exportSystemGlossary);
-exportGlossaryJsonBtn?.addEventListener("click", exportGlossaryJson);
+exportSystemGlossaryBtn?.addEventListener("click", () => {
+  exportSystemGlossary();
+  closeGlossaryExportMenu();
+});
+exportGlossaryJsonBtn?.addEventListener("click", () => {
+  exportGlossaryJson();
+  closeGlossaryExportMenu();
+});
+function closeGlossaryExportMenu() {
+  if (!glossaryExportMenu || !glossaryExportMenuBtn) return;
+  glossaryExportMenu.hidden = true;
+  glossaryExportMenuBtn.setAttribute("aria-expanded", "false");
+}
+glossaryExportMenuBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const isOpen = !glossaryExportMenu.hidden;
+  glossaryExportMenu.hidden = isOpen;
+  glossaryExportMenuBtn.setAttribute("aria-expanded", String(!isOpen));
+});
+document.addEventListener("click", (event) => {
+  if (!glossaryExportMenu?.hidden && !glossaryExportMenu.contains(event.target) && event.target !== glossaryExportMenuBtn) {
+    closeGlossaryExportMenu();
+  }
+});
 saveGlossaryBtn?.addEventListener("click", saveCurrentGlossary);
 deleteGlossaryBtn?.addEventListener("click", deleteCurrentGlossary);
 overrideGlossaryBtn?.addEventListener("click", startOverrideEntry);

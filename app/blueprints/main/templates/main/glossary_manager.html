@@ -28,7 +28,13 @@
         {% if not glossary_can_write %}
           <div class="hint glossary-status glossary-status--error">僅管理員可修改詞彙庫，目前為檢視模式。</div>
         {% endif %}
-        <span class="glossary-library-picker__label">各部門詞彙庫</span>
+        <div class="glossary-library-toolbar__topline">
+          <div class="glossary-library-identity" aria-live="polite">
+            <h2 id="selectedLibraryName">各部門詞彙庫</h2>
+            <span id="selectedLibraryStatus" class="glossary-library-badge glossary-library-badge--active">active</span>
+            <span id="selectedLibraryDefault" class="glossary-library-badge glossary-library-badge--default" hidden>default</span>
+          </div>
+        </div>
         <div class="glossary-library-toolbar__main">
           <div class="glossary-library-picker">
             <label class="glossary-library-selector">
@@ -37,8 +43,15 @@
           </div>
           <div class="glossary-toolbar-actions">
             <button id="libraryNewBtn" class="primary" type="button" data-write-control{% if not glossary_can_write %} hidden disabled aria-disabled="true"{% endif %}>新增部門詞彙庫</button>
-            <button id="exportSystemGlossaryBtn" class="ghost" type="button">匯出部門詞彙庫 (Excel)</button>
-            <button id="exportGlossaryJsonBtn" class="ghost" type="button">匯出部門詞彙庫 (JSON)</button>
+            <div class="glossary-export-menu">
+              <button id="glossaryExportMenuBtn" class="glossary-export-menu__trigger" type="button" aria-haspopup="true" aria-expanded="false">
+                <i class="bi bi-download" aria-hidden="true"></i> 匯出 <i class="bi bi-chevron-down" aria-hidden="true"></i>
+              </button>
+              <div id="glossaryExportMenu" class="glossary-export-menu__content" hidden>
+                <button id="exportSystemGlossaryBtn" class="glossary-export-menu__item" type="button"><i class="bi bi-file-earmark-excel text-success" aria-hidden="true"></i> 匯出 Excel (.xlsx)</button>
+                <button id="exportGlossaryJsonBtn" class="glossary-export-menu__item" type="button"><i class="bi bi-filetype-json text-warning" aria-hidden="true"></i> 匯出 JSON (.json)</button>
+              </div>
+            </div>
           </div>
         </div>
         <div id="libraryStatus" class="hint glossary-status"></div>
@@ -96,7 +109,7 @@
               <span>顯示停用詞彙</span>
             </label>
           </div>
-          <!-- <div id="glossaryStatus" class="hint glossary-status">載入中...</div> -->
+          <div id="glossaryStatus" class="hint glossary-status">載入中...</div>
 
           <div class="glossary-layout">
             <section class="glossary-column">
