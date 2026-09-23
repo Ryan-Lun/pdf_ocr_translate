@@ -48,7 +48,7 @@ def _fallback_result() -> dict[str, str | None]:
         "classification_status": CLASSIFICATION_STATUS_FAILED,
         "suggested_validation_type": None,
         "classification_reason": "Azure glossary classification unavailable; lexical-required fallback applied.",
-        "classifier_model": state.AZURE_BATCH_MODEL,
+        "classifier_model": state.DOC_TRANSLATE_MODEL,
     }
 
 
@@ -76,7 +76,7 @@ def _parse_result(raw_content: str) -> dict[str, str | None] | None:
         "classification_status": CLASSIFICATION_STATUS_SUCCEEDED,
         "suggested_validation_type": suggested_type,
         "classification_reason": reason,
-        "classifier_model": state.AZURE_BATCH_MODEL,
+        "classifier_model": state.DOC_TRANSLATE_MODEL,
     }
 
 
@@ -91,7 +91,7 @@ def classify_single_entry(
     client_factory: Callable[[], object] | None = None,
 ) -> dict[str, str | None]:
     """Return an allowlisted Azure classification or the safe lexical fallback."""
-    if not state.OPENAI_API_KEY or not state.AZURE_BASE_URL or not state.AZURE_BATCH_MODEL:
+    if not state.OPENAI_API_KEY or not state.AZURE_BASE_URL or not state.DOC_TRANSLATE_MODEL:
         return _fallback_result()
 
     request_payload = {
@@ -108,7 +108,7 @@ def classify_single_entry(
             if client is None:
                 client = client_factory() if client_factory is not None else openai_config.create_sync_client()
             response = client.chat.completions.create(
-                model=state.AZURE_BATCH_MODEL,
+                model=state.DOC_TRANSLATE_MODEL,
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": json.dumps(request_payload, ensure_ascii=False)},

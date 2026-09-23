@@ -2571,10 +2571,12 @@ def parse_system_glossary_excel(file_bytes: bytes) -> dict[str, object]:
     cn_index = header.index("cn")
     en_index = header.index("en")
 
-    entries: list[dict[str, str]] = []
+    entries: list[dict[str, object]] = []
     duplicates: list[dict[str, str | int]] = []
     invalid_rows: list[dict[str, str | int]] = []
-    seen: dict[str, str] = {}
+    seen: dict[str, dict[str, object]] = {}
+    strict_index = header.index("strict_required") if "strict_required" in header else None
+    validation_index = header.index("validation_type") if "validation_type" in header else None
 
     for row_number, row in enumerate(rows[1:], start=2):
         cn = str(row[cn_index] if cn_index < len(row) else "").strip()
@@ -2585,11 +2587,16 @@ def parse_system_glossary_excel(file_bytes: bytes) -> dict[str, object]:
             invalid_rows.append({"row": row_number, "cn": cn, "en": en, "reason": "cn 欄位缺少中文詞彙或 en 欄位缺少英文詞彙"})
             continue
         if cn in seen:
-            duplicates.append({"row": row_number, "cn": cn, "previous_en": seen[cn], "en": en})
-        seen[cn] = en
+            duplicates.append({"row": row_number, "cn": cn, "previous_en": seen[cn]["en"], "en": en})
+        entry: dict[str, object] = {"cn": cn, "en": en}
+        if strict_index is not None:
+            entry["strict_required"] = row[strict_index] if strict_index < len(row) else ""
+        if validation_index is not None:
+            entry["validation_type"] = row[validation_index] if validation_index < len(row) else ""
+        seen[cn] = entry
 
-    for cn, en in seen.items():
-        entries.append({"cn": cn, "en": en})
+    for entry in seen.values():
+        entries.append(entry)
     entries.sort(key=lambda item: item["cn"])
     return {
         "items": entries,
@@ -2610,7 +2617,7 @@ def parse_system_glossary_json(file_bytes: bytes) -> dict[str, object]:
     entries: list[dict[str, str]] = []
     duplicates: list[dict[str, str | int]] = []
     invalid_rows: list[dict[str, str | int]] = []
-    seen: dict[str, str] = {}
+    seen: dict[str, dict[str, object]] = {}
     accepted_sources: set[str] = set()
     for row_number, item in enumerate(payload, start=1):
         detail = _department_glossary_import_item_detail(
@@ -2624,7 +2631,7 @@ def parse_system_glossary_json(file_bytes: bytes) -> dict[str, object]:
                     {
                         "row": row_number,
                         "cn": detail.source_term or "",
-                        "previous_en": seen.get(detail.source_term or "", ""),
+                        "previous_en": seen.get(detail.source_term or "", {}).get("en", ""),
                         "en": detail.target_term or "",
                     }
                 )
@@ -2641,10 +2648,14 @@ def parse_system_glossary_json(file_bytes: bytes) -> dict[str, object]:
         assert isinstance(item, dict)
         cn = str(item.get("cn") or item.get("source_term") or "").strip()
         en = str(item.get("en") or item.get("target_term") or "").strip()
-        seen[cn] = en
+        entry = {"cn": cn, "en": en}
+        for key in ("strict_required", "validation_type"):
+            if key in item:
+                entry[key] = item[key]
+        seen[cn] = entry
 
-    for cn, en in seen.items():
-        entries.append({"cn": cn, "en": en})
+    for entry in seen.values():
+        entries.append(entry)
     entries.sort(key=lambda item: item["cn"])
     return {
         "items": entries,

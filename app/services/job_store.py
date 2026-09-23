@@ -207,6 +207,52 @@ class DepartmentGlossaryLibraryRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class GlossaryClassificationPreviewRecord(Base):
+    __tablename__ = "glossary_classification_previews"
+    __table_args__ = (
+        Index("IX_glossary_classification_previews_scope", "owner_work_id", "library_id", "status"),
+    )
+
+    preview_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    library_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    owner_work_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class GlossaryClassificationPreviewItemRecord(Base):
+    __tablename__ = "glossary_classification_preview_items"
+    __table_args__ = (
+        UniqueConstraint("preview_id", "item_id", name="UQ_glossary_classification_preview_items_item"),
+        Index("IX_glossary_classification_preview_items_status", "preview_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    preview_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_term: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_term: Mapped[str | None] = mapped_column(Text, nullable=True)
+    strict_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    suggested_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    classification_source: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    classification_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    classification_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    classifier_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    reviewed_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class DepartmentGlossaryEntryRecord(Base):
     __tablename__ = "department_glossary_entries"
     __table_args__ = (
@@ -814,6 +860,7 @@ def claim_next_job(
     pdf_translate_limit = max(0, int(concurrency_limits.get("pdf_translate", 1)))
     doc_limit = max(0, int(concurrency_limits.get("doc_workspace", 1)))
     word_limit = max(0, int(concurrency_limits.get("word_translate", 1)))
+    classification_limit = max(0, int(concurrency_limits.get("glossary_classification", 1)))
     with session_scope() as session:
         bind = session.get_bind()
         if bind is None or bind.dialect.name != "mssql":
@@ -861,6 +908,14 @@ def claim_next_job(
                               AND active.status IN ('running', 'cancel_requested')
                               AND active.worker_id IS NOT NULL
                         ) < :word_limit)
+                        OR
+                        (job_type = 'glossary_classification' AND :classification_limit > 0 AND (
+                            SELECT COUNT(*)
+                            FROM {jobs_table} AS active
+                            WHERE active.job_type = 'glossary_classification'
+                              AND active.status IN ('running', 'cancel_requested')
+                              AND active.worker_id IS NOT NULL
+                        ) < :classification_limit)
                       )
                     ORDER BY created_at ASC
                 )
@@ -882,6 +937,7 @@ def claim_next_job(
                 "pdf_translate_limit": pdf_translate_limit,
                 "doc_limit": doc_limit,
                 "word_limit": word_limit,
+                "classification_limit": classification_limit,
             },
         )
         row = result.first()

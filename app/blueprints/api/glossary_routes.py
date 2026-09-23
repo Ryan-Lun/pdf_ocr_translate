@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 from .shared import (
     _forbidden_json,
+    _current_owner_work_id,
     authz_service,
     current_app,
     current_user,
@@ -23,7 +26,7 @@ from .shared import (
     url_for,
 )
 
-from ...services import glossary_classifier
+from ...services import glossary_classifier, glossary_classification_preview, job_store
 
 
 def _require_glossary_admin_for_write() -> object | None:
@@ -395,6 +398,92 @@ def glossary_library_entries_disable(library_id: int, entry_id: int):
     return jsonify({"ok": True, **response_payload})
 
 
+@api_bp.route("/glossary/libraries/<int:library_id>/classification-preview", methods=["POST"], endpoint="glossary_classification_preview_create")
+def glossary_classification_preview_create(library_id: int):
+    forbidden = _require_glossary_admin_for_write()
+    if forbidden is not None:
+        return forbidden
+    try:
+        selected = glossary.resolve_selected_department_glossary(library_id, require_active=True)
+        payload = request.get_json(silent=True) or {}
+        items = payload.get("items", []) if isinstance(payload, dict) else []
+        upload = request.files.get("file")
+        if upload is not None:
+            filename = str(upload.filename or "").lower()
+            if filename.endswith(".json"):
+                parsed = glossary.parse_system_glossary_json(upload.read())
+            elif filename.endswith(".xlsx"):
+                parsed = glossary.parse_system_glossary_excel(upload.read())
+            else:
+                raise ValueError("Only .xlsx and .json files are supported.")
+            items = parsed.get("items", [])
+        if not isinstance(items, list) or not items:
+            raise ValueError("Classification preview requires a non-empty items array or upload file.")
+        job_id = uuid4().hex
+        preview = glossary_classification_preview.create_preview(
+            library_id=selected.library_id,
+            owner_work_id=_current_owner_work_id() or "anonymous",
+            items=items,
+            job_id=job_id,
+        )
+        job_store.create_job(
+            job_id=job_id, job_type="glossary_classification", stage="classify", status="queued",
+            job_name=f"Glossary classification preview {preview['id']}",
+            owner_work_id=_current_owner_work_id() or "anonymous",
+            payload={"preview_id": preview["id"]},
+        )
+        jobs.notify_jobs_update()
+        return jsonify({"ok": True, "preview": preview}), 202
+    except glossary.DepartmentGlossarySelectionError as exc:
+        return _glossary_selection_error_response(exc)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@api_bp.route("/glossary/classification-previews/<preview_id>", methods=["GET"], endpoint="glossary_classification_preview_get")
+def glossary_classification_preview_get(preview_id: str):
+    include_all = bool(current_app.config.get("AUTH_ENABLED", False) and authz_service.user_is_admin(current_user))
+    try:
+        preview = glossary_classification_preview.get_preview(
+            preview_id, _current_owner_work_id() or "anonymous", include_all=include_all
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 404
+    return jsonify({"ok": True, "preview": preview})
+
+
+@api_bp.route("/glossary/classification-previews/<preview_id>/items/<item_id>", methods=["PATCH"], endpoint="glossary_classification_preview_item_review")
+def glossary_classification_preview_item_review(preview_id: str, item_id: str):
+    forbidden = _require_glossary_admin_for_write()
+    if forbidden is not None:
+        return forbidden
+    payload = request.get_json(force=True) or {}
+    include_all = bool(current_app.config.get("AUTH_ENABLED", False) and authz_service.user_is_admin(current_user))
+    try:
+        item = glossary_classification_preview.review_item(
+            preview_id, item_id, _current_owner_work_id() or "anonymous",
+            str(payload.get("validation_type") or "").strip(),
+            include_all=include_all,
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "item": item})
+
+
+@api_bp.route("/glossary/classification-previews/<preview_id>/apply", methods=["POST"], endpoint="glossary_classification_preview_apply")
+def glossary_classification_preview_apply(preview_id: str):
+    forbidden = _require_glossary_admin_for_write()
+    if forbidden is not None:
+        return forbidden
+    include_all = bool(current_app.config.get("AUTH_ENABLED", False) and authz_service.user_is_admin(current_user))
+    try:
+        applied = glossary_classification_preview.apply_preview(
+            preview_id, _current_owner_work_id() or "anonymous", include_all=include_all
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    jobs.notify_jobs_update()
+    return jsonify({"ok": True, "applied": applied})
 @api_bp.route("/glossary/system-export", methods=["GET"], endpoint="glossary_system_export")
 def glossary_system_export():
     try:

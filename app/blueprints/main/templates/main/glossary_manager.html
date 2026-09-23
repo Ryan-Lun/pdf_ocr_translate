@@ -177,6 +177,37 @@
                 </div>
               </div>
             </div>
+            <div class="glossary-classification-card">
+              <div class="glossary-import-header">
+                <div>
+                  <h2>大量詞彙分類預覽</h2>
+                  <p class="glossary-library-form-note">非 strict_required 詞彙會由背景工作分批提出分類建議，確認後才寫入目前詞彙庫。</p>
+                </div>
+              </div>
+              <div class="glossary-import-controls">
+                <input id="classificationPreviewFile" type="file" accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <button id="createClassificationPreviewBtn" class="ghost" type="button" data-write-control{% if not glossary_can_write %} hidden disabled aria-disabled="true"{% endif %}>建立分類預覽</button>
+              </div>
+              <div id="classificationPreviewStatus" class="glossary-status" role="status"></div>
+              <div id="classificationPreviewPanel" hidden>
+                <div id="classificationPreviewSummary" class="glossary-import-summary"></div>
+                <div class="glossary-import-controls">
+                  <label>篩選狀態
+                    <select id="classificationPreviewFilter">
+                      <option value="all">全部</option>
+                      <option value="pending">待分類</option>
+                      <option value="classified">AI 建議</option>
+                      <option value="manual">人工/既有</option>
+                      <option value="failed">fallback</option>
+                      <option value="invalid">無效</option>
+                      <option value="duplicate">重複</option>
+                    </select>
+                  </label>
+                  <button id="applyClassificationPreviewBtn" class="primary" type="button" data-write-control disabled{% if not glossary_can_write %} hidden aria-disabled="true"{% endif %}>套用已完成分類</button>
+                </div>
+                <div id="classificationPreviewRows" class="glossary-import-preview-content"></div>
+              </div>
+            </div>
           </div>
         </div>
 

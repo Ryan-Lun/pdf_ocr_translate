@@ -205,6 +205,51 @@ BEGIN
         created_at datetime2(6) NOT NULL,
         updated_at datetime2(6) NOT NULL,
         CONSTRAINT PK_department_glossary_entries PRIMARY KEY CLUSTERED (id),
+IF OBJECT_ID(N'translation.glossary_classification_previews', N'U') IS NULL
+BEGIN
+    CREATE TABLE translation.glossary_classification_previews (
+        preview_id varchar(32) NOT NULL,
+        library_id int NOT NULL,
+        owner_work_id nvarchar(100) NOT NULL,
+        job_id varchar(32) NULL,
+        status varchar(30) NOT NULL,
+        total_count int NOT NULL,
+        completed_count int NOT NULL,
+        expires_at datetimeoffset NOT NULL,
+        created_at datetimeoffset NOT NULL,
+        updated_at datetimeoffset NOT NULL,
+        CONSTRAINT PK_glossary_classification_previews PRIMARY KEY CLUSTERED (preview_id)
+    );
+END;
+GO
+
+IF OBJECT_ID(N'translation.glossary_classification_preview_items', N'U') IS NULL
+BEGIN
+    CREATE TABLE translation.glossary_classification_preview_items (
+        id int IDENTITY(1,1) NOT NULL,
+        preview_id varchar(32) NOT NULL,
+        item_id varchar(64) NOT NULL,
+        row_number int NOT NULL,
+        source_term nvarchar(500) NULL,
+        target_term nvarchar(max) NULL,
+        strict_required bit NOT NULL,
+        status varchar(30) NOT NULL,
+        validation_type varchar(30) NULL,
+        suggested_validation_type varchar(30) NULL,
+        classification_source varchar(20) NULL,
+        classification_status varchar(30) NULL,
+        classification_reason nvarchar(240) NULL,
+        classifier_model nvarchar(200) NULL,
+        reviewed_validation_type varchar(30) NULL,
+        reviewed_at datetimeoffset NULL,
+        error_message nvarchar(500) NULL,
+        created_at datetimeoffset NOT NULL,
+        updated_at datetimeoffset NOT NULL,
+        CONSTRAINT PK_glossary_classification_preview_items PRIMARY KEY CLUSTERED (id),
+        CONSTRAINT UQ_glossary_classification_preview_items_item UNIQUE (preview_id, item_id)
+    );
+END;
+GO
         CONSTRAINT UQ_department_glossary_entries_term_status UNIQUE (library_id, source_lang, target_lang, source_term, status),
         CONSTRAINT FK_department_glossary_entries_libraries FOREIGN KEY (library_id) REFERENCES translation.department_glossary_libraries(id)
     );

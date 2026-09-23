@@ -12,6 +12,7 @@ SCHEMA_GROUPS: dict[str, tuple[str, ...]] = {
     "translation_memory": ("translation_memory_entries",),
     "department_glossary": ("department_glossary_libraries", "department_glossary_entries", "glossary_audit_events"),
     "auth": ("users", "roles", "user_roles"),
+    "glossary_classification": ("glossary_classification_previews", "glossary_classification_preview_items"),
 }
 
 REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -112,6 +113,17 @@ REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
         "created_at",
         "updated_at",
     ),
+    "glossary_classification_previews": (
+        "preview_id", "library_id", "owner_work_id", "job_id", "status",
+        "total_count", "completed_count", "expires_at", "created_at", "updated_at",
+    ),
+    "glossary_classification_preview_items": (
+        "id", "preview_id", "item_id", "row_number", "source_term", "target_term",
+        "strict_required", "status", "validation_type", "suggested_validation_type",
+        "classification_source", "classification_status", "classification_reason",
+        "classifier_model", "reviewed_validation_type", "reviewed_at", "error_message",
+        "created_at", "updated_at",
+    ),
     "glossary_audit_events": (
         "id",
         "created_at",
@@ -156,6 +168,7 @@ def required_schema_groups(app) -> dict[str, tuple[str, ...]]:
         "logs": SCHEMA_GROUPS["logs"],
         "translation_memory": SCHEMA_GROUPS["translation_memory"],
         "department_glossary": SCHEMA_GROUPS["department_glossary"],
+        "glossary_classification": SCHEMA_GROUPS["glossary_classification"],
     }
     if app.config.get("AUTH_ENABLED", False):
         groups["auth"] = SCHEMA_GROUPS["auth"]

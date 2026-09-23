@@ -45,6 +45,7 @@ def test_default_job_handler_registry_resolves_supported_job_types():
     assert ocr_handler.job_type == "ocr_overlay"
     assert registry.resolve("doc_workspace").job_type == "doc_workspace"
     assert registry.resolve("word_translate").job_type == "word_translate"
+    assert registry.resolve("glossary_classification").job_type == "glossary_classification"
     assert registry.resolve("unknown") is None
 
 

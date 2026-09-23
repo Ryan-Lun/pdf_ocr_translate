@@ -93,6 +93,7 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
         "pdf_translate": state.WORKER_PDF_TRANSLATE_MAX_RUNNING,
         "doc_workspace": state.WORKER_DOC_MAX_RUNNING,
         "word_translate": state.WORKER_WORD_MAX_RUNNING,
+        "glossary_classification": 1,
     }
     logger.info("Worker loop started worker_id=%s poll_seconds=%s", worker_name, delay)
     while True:

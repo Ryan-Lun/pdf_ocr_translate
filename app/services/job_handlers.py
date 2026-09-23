@@ -9,6 +9,9 @@ from typing import Any, Protocol
 from . import (
     batch,
     doc_workspace,
+    glossary,
+    glossary_classification_preview,
+    job_store,
     jobs,
     pipeline,
     realtime_translate,
@@ -186,6 +189,31 @@ class WordTranslateJobHandler:
         )
 
 
+class GlossaryClassificationJobHandler:
+    job_type = "glossary_classification"
+
+    def handle(self, context: JobContext) -> None:
+        preview_id = str(context.payload.get("preview_id") or "").strip()
+        if not preview_id:
+            raise RuntimeError("Missing glossary classification preview id.")
+        preview = glossary_classification_preview.get_preview(preview_id, "", include_all=True)
+        library = glossary.resolve_selected_department_glossary(
+            int(preview["library_id"]), require_active=False
+        )
+        glossary_classification_preview.classify_preview(
+            preview_id,
+            library_name=library.name,
+            department_code=library.department_code,
+        )
+        job_store.update_job(
+            context.job_id,
+            status="completed",
+            stage="completed",
+            progress=1.0,
+            completed_at=job_store.utcnow(),
+        )
+
+
 class JobHandlerRegistry:
     def __init__(self, handlers: list[JobHandler], aliases: dict[str, str] | None = None) -> None:
         self._handlers = {handler.job_type: handler for handler in handlers}
@@ -203,6 +231,7 @@ def default_job_handler_registry() -> JobHandlerRegistry:
             OcrOverlayJobHandler(),
             DocWorkspaceJobHandler(),
             WordTranslateJobHandler(),
+            GlossaryClassificationJobHandler(),
         ],
         aliases={"template_source": "ocr_overlay"},
     )

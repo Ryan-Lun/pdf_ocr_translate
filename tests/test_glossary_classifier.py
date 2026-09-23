@@ -6,7 +6,7 @@ from app.services import glossary_classifier, state
 def _configured_classifier(monkeypatch):
     monkeypatch.setattr(state, "OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(state, "AZURE_BASE_URL", "https://example.test/openai/v1/")
-    monkeypatch.setattr(state, "AZURE_BATCH_MODEL", "batch-o3-mini")
+    monkeypatch.setattr(state, "DOC_TRANSLATE_MODEL", "doc-translate-model")
 
 
 def _response(content: str):
@@ -44,9 +44,9 @@ def test_classifier_returns_allowlisted_ai_result(monkeypatch):
         "classification_status": "succeeded",
         "suggested_validation_type": "reference_only",
         "classification_reason": "一般用語。",
-        "classifier_model": "batch-o3-mini",
+        "classifier_model": "doc-translate-model",
     }
-    assert calls[0]["model"] == "batch-o3-mini"
+    assert calls[0]["model"] == "doc-translate-model"
     assert calls[0]["temperature"] == 0
 
 
@@ -81,7 +81,7 @@ def test_classifier_invalid_response_retries_then_uses_safe_lexical_fallback(mon
 def test_classifier_without_azure_configuration_does_not_create_client(monkeypatch):
     monkeypatch.setattr(state, "OPENAI_API_KEY", "")
     monkeypatch.setattr(state, "AZURE_BASE_URL", "")
-    monkeypatch.setattr(state, "AZURE_BATCH_MODEL", "")
+    monkeypatch.setattr(state, "DOC_TRANSLATE_MODEL", "")
 
     result = glossary_classifier.classify_single_entry(
         source_term="腐蝕",
