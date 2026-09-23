@@ -18,6 +18,25 @@
 - Migration 或人工操作注意事項
 - 人工驗收結果
 
+## 0.10.0 - 2026-09-23
+
+### Added
+
+- 新增單筆部門詞彙的 AI 分類流程，提供 `lexical_required` 與 `reference_only` 分類建議。
+- 新增「必須固定使用此譯詞」選項；勾選後直接指定 `strict_required`，不呼叫 AI 分類器。
+- 新增分類來源、分類狀態、分類理由、分類模型與分類時間等 metadata 及 audit 紀錄。
+- 新增 glossary classification SQL Server schema 欄位與 Alembic migration `0008`。
+
+### Safety
+
+- AI 分類回應無效、逾時或連續失敗時，安全回退為 `lexical_required`。
+- 分類器僅允許回傳 `lexical_required` 或 `reference_only`，不可由 AI 指定 `strict_required`。
+
+### Validation
+
+- Glossary classifier、管理 API 與 SQL migration 回歸測試通過。
+- Python/JavaScript syntax check 與 `git diff --check` 通過。
+
 ## 0.9.2 - 2026-09-21
 
 ### Fixed
