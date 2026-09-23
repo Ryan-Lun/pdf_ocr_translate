@@ -205,6 +205,34 @@ BEGIN
         created_at datetime2(6) NOT NULL,
         updated_at datetime2(6) NOT NULL,
         CONSTRAINT PK_department_glossary_entries PRIMARY KEY CLUSTERED (id),
+        CONSTRAINT UQ_department_glossary_entries_term_status UNIQUE (library_id, source_lang, target_lang, source_term, status),
+        CONSTRAINT FK_department_glossary_entries_libraries FOREIGN KEY (library_id) REFERENCES translation.department_glossary_libraries(id)
+    );
+END;
+GO
+
+IF OBJECT_ID(N'translation.department_glossary_term_variants', N'U') IS NULL
+BEGIN
+    CREATE TABLE translation.department_glossary_term_variants (
+        id int IDENTITY(1,1) NOT NULL,
+        entry_id int NOT NULL,
+        library_id int NOT NULL,
+        source_lang varchar(20) NOT NULL,
+        target_lang varchar(20) NOT NULL,
+        approved_variant nvarchar(500) NOT NULL,
+        status varchar(20) NOT NULL CONSTRAINT DF_department_glossary_term_variants_status DEFAULT ('approved'),
+        reviewed_by_work_id nvarchar(100) NULL,
+        reviewed_at datetimeoffset NULL,
+        created_at datetime2(6) NOT NULL,
+        updated_at datetime2(6) NOT NULL,
+        CONSTRAINT PK_department_glossary_term_variants PRIMARY KEY CLUSTERED (id),
+        CONSTRAINT FK_department_glossary_term_variants_entries FOREIGN KEY (entry_id) REFERENCES translation.department_glossary_entries(id),
+        CONSTRAINT FK_department_glossary_term_variants_libraries FOREIGN KEY (library_id) REFERENCES translation.department_glossary_libraries(id),
+        CONSTRAINT UQ_department_glossary_term_variants_entry_variant_status UNIQUE (entry_id, approved_variant, status)
+    );
+END;
+GO
+
 IF OBJECT_ID(N'translation.glossary_classification_previews', N'U') IS NULL
 BEGIN
     CREATE TABLE translation.glossary_classification_previews (
@@ -240,6 +268,8 @@ BEGIN
         classification_status varchar(30) NULL,
         classification_reason nvarchar(240) NULL,
         classifier_model nvarchar(200) NULL,
+        suggested_variants_json nvarchar(max) NULL,
+        approved_variants_json nvarchar(max) NULL,
         reviewed_validation_type varchar(30) NULL,
         reviewed_at datetimeoffset NULL,
         error_message nvarchar(500) NULL,
@@ -247,11 +277,6 @@ BEGIN
         updated_at datetimeoffset NOT NULL,
         CONSTRAINT PK_glossary_classification_preview_items PRIMARY KEY CLUSTERED (id),
         CONSTRAINT UQ_glossary_classification_preview_items_item UNIQUE (preview_id, item_id)
-    );
-END;
-GO
-        CONSTRAINT UQ_department_glossary_entries_term_status UNIQUE (library_id, source_lang, target_lang, source_term, status),
-        CONSTRAINT FK_department_glossary_entries_libraries FOREIGN KEY (library_id) REFERENCES translation.department_glossary_libraries(id)
     );
 END;
 GO
@@ -375,6 +400,10 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_translation_document_
     CREATE INDEX IX_translation_document_templates_updated_at ON translation.document_templates (updated_at DESC);
 GO
 
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_department_glossary_term_variants_lookup' AND object_id = OBJECT_ID(N'translation.department_glossary_term_variants'))
+    CREATE INDEX IX_department_glossary_term_variants_lookup ON translation.department_glossary_term_variants (library_id, source_lang, target_lang, status);
+GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_department_glossary_libraries_code' AND object_id = OBJECT_ID(N'translation.department_glossary_libraries'))
     CREATE UNIQUE INDEX IX_department_glossary_libraries_code ON translation.department_glossary_libraries (code);

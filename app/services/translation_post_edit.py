@@ -234,29 +234,16 @@ def _format_required_glossary_variants_for_prompt() -> str:
     return "\n".join(
         f"* {approved_term}: {', '.join(variants)}"
         for approved_term, variants in sorted(_REQUIRED_GLOSSARY_VARIANTS.items())
-        if variants
     )
 
 
-_REQUIRED_GLOSSARY_VARIANT_BOUNDARY_PROMPT = f"""
-# Required Glossary Variants
+_REQUIRED_GLOSSARY_VARIANT_BOUNDARY_PROMPT = f"""# Required Glossary Variants
 
-Required Glossary Variants are controlled inflection forms of Required Glossary Terms.
-
-The following first-phase allowed variants are the only Required Glossary Variants that may be used during Stage 2:
+Use approved variants supplied with each glossary term. The following legacy list is retained for older direct callers; SQL-loaded terms are authoritative and accept only their approved variants:
 
 {_format_required_glossary_variants_for_prompt()}
 
-Rules:
-
-* Use an allowed variant only when grammatically necessary for natural target-language syntax.
-* Required Glossary Variants are not synonyms, free rewrites, or glossary overrides.
-* Do not invent variants that are not explicitly listed above.
-* Do not use a listed variant to change the source meaning, technical information, glossary governance, component names, factual values, logical relationships, or semantic force.
-* Keep the variant in the same approved lexical family as the Required Glossary Term.
-* If the approved Required Glossary Term already fits naturally, preserve the supplied term instead of changing it to a variant.
-* Variant handling applies only to Required Glossary Terms; do not change Exact Protected Content, mask tokens, product names, model numbers, document codes, URLs, email addresses, or user-defined do-not-translate text.
-""".strip()
+Required Glossary Variants are not synonyms, free rewrites, or glossary overrides. Required Glossary Variants are not synonyms, free rewrites, or glossary overrides. Do not invent variants or replace terms with synonyms. do not change Exact Protected Content."""
 
 POST_EDIT_SYSTEM_PROMPT = POST_EDIT_SYSTEM_PROMPT.replace(
     "\n# Output Contract",
@@ -400,8 +387,8 @@ def _build_user_payload(items: tuple[PostEditItem, ...], *, target_lang: str) ->
                 "source": _wrap_block("ORIGINAL_SOURCE", item.source_text),
                 "stage_1_draft_translation": _wrap_block("STAGE_1_DRAFT_TRANSLATION", item.draft_text),
                 "required_terminology": [
-                    {"id": term.id, "source": term.source, "target": term.target}
-                    for term in item.required_terms
+                    {"id": term.id, "source": term.source, "target": term.target, "approved_variants": list(term.approved_variants)}
+                    for term in (*item.required_terms, *item.lexical_terms)
                 ],
                 "protected_texts": list(item.protected_texts),
             }
@@ -456,15 +443,18 @@ def _build_result_item(item: PostEditItem, revised_by_id: Mapping[str, Any]) -> 
 def _validate_revised_text(item: PostEditItem, revised: str) -> PostEditValidationResult:
     warnings: list[str] = []
     accepted_variants: list[AcceptedGlossaryVariant] = []
-    required_counts: dict[str, int] = {}
-    for term in item.required_terms:
-        if term.target:
-            required_counts[term.target] = required_counts.get(term.target, 0) + 1
     normalized_revised = _normalize_required_glossary_match_text(revised)
-    for target, expected_count in required_counts.items():
+    requirements: dict[tuple[str, tuple[str, ...], bool], int] = {}
+    for term in (*item.required_terms, *item.lexical_terms):
+        if term.target:
+            key = (term.target, tuple(term.approved_variants), term.variants_authoritative)
+            requirements[key] = requirements.get(key, 0) + 1
+    for (target, approved_variants, variants_authoritative), expected_count in requirements.items():
         match_result = _required_glossary_term_match_result(
             normalized_revised,
             target,
+            approved_variants=approved_variants,
+            allow_legacy_variants=not variants_authoritative,
             allow_stage_2_variants=True,
         )
         if match_result.count < expected_count:
@@ -513,6 +503,8 @@ def _required_glossary_term_match_result(
     normalized_text: str,
     target: str,
     *,
+    approved_variants: Iterable[str] = (),
+    allow_legacy_variants: bool = True,
     allow_stage_2_variants: bool,
 ) -> _RequiredGlossaryMatchResult:
     normalized_target = _normalize_required_glossary_match_text(target)
@@ -525,7 +517,12 @@ def _required_glossary_term_match_result(
 
     accepted_variants: list[AcceptedGlossaryVariant] = []
     variant_count = 0
-    for variant in _required_glossary_variants_for_target(normalized_target):
+    variants = tuple(str(variant).casefold().strip() for variant in approved_variants if str(variant).strip())
+    if allow_legacy_variants and not variants:
+        variants = tuple(value for value in _REQUIRED_GLOSSARY_VARIANTS.get(normalized_target, ()))
+        if not variants and re.fullmatch(r"[a-z]+", normalized_target):
+            variants = (normalized_target + "s",)
+    for variant in variants:
         count = _whole_word_count(normalized_text, variant)
         if count <= 0:
             continue
@@ -780,7 +777,7 @@ def _build_artifact_item(
     if item is not None and (item.lexical_terms or item.reference_terms):
         glossary_application = glossary_service.GlossaryApplication(
             text=item.source_text,
-            required_terms=item.required_terms,
+            required_terms=tuple([*item.required_terms, *item.lexical_terms]),
             lexical_terms=item.lexical_terms,
             reference_terms=item.reference_terms,
         )

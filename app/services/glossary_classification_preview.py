@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from uuid import uuid4
 
@@ -31,6 +32,62 @@ def _clean(value: object) -> str:
     return " ".join(str(value or "").split()).strip()
 
 
+VARIANT_KINDS = frozenset({"inflection", "derivation"})
+
+
+def _json_list(value: object) -> list[object]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, json.JSONDecodeError):
+            return []
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _variant_list(value: object) -> list[str]:
+    variants, seen = [], set()
+    for raw in _json_list(value):
+        term = _clean(raw.get("term") if isinstance(raw, dict) else raw)
+        key = term.casefold()
+        if term and key not in seen and len(term) <= 500:
+            variants.append(term)
+            seen.add(key)
+    return variants[:12]
+
+
+def _suggested_variant_list(value: object) -> list[dict[str, str]]:
+    variants, seen = [], set()
+    for raw in _json_list(value):
+        if isinstance(raw, dict):
+            term = _clean(raw.get("term"))
+            kind = _clean(raw.get("kind")).lower()
+        else:
+            term, kind = _clean(raw), "inflection"
+        key = term.casefold()
+        if term and key not in seen and len(term) <= 500 and kind in VARIANT_KINDS:
+            variants.append({"term": term, "kind": kind})
+            seen.add(key)
+    return variants[:12]
+
+
+def _variants_json(value: object) -> str | None:
+    variants = _variant_list(value)
+    return json.dumps(variants, ensure_ascii=False) if variants else None
+
+
+def _suggested_variants_json(value: object) -> str | None:
+    variants = _suggested_variant_list(value)
+    return json.dumps(variants, ensure_ascii=False) if variants else None
+
+
+def _stored_variants(value: object) -> list[str]:
+    return _variant_list(value)
+
+
+def _stored_suggested_variants(value: object) -> list[dict[str, str]]:
+    return _suggested_variant_list(value)
+
+
 def _item_payload(item):
     return {
         "id": item.item_id, "row_number": item.row_number,
@@ -42,6 +99,8 @@ def _item_payload(item):
         "classification_status": item.classification_status,
         "classification_reason": item.classification_reason,
         "classifier_model": item.classifier_model,
+        "suggested_variants": _stored_suggested_variants(item.suggested_variants_json),
+        "approved_variants": _stored_variants(item.approved_variants_json),
         "reviewed_validation_type": item.reviewed_validation_type,
         "reviewed_at": item.reviewed_at.isoformat() if item.reviewed_at else None,
         "error_message": item.error_message,
@@ -100,6 +159,8 @@ def create_preview(*, library_id: int, owner_work_id: str, items: list[dict[str,
         marker = raw.get("strict_required")
         strict = marker is True or str(marker).strip().lower() in {"1", "true", "yes", "on"}
         legacy_type = _clean(raw.get("validation_type"))
+        if legacy_type == glossary.VALIDATION_TYPE_REFERENCE_ONLY:
+            legacy_type = glossary.VALIDATION_TYPE_LEXICAL_REQUIRED
         status, error = (ITEM_STATUS_MANUAL if strict else ITEM_STATUS_PENDING), None
         validation_type = glossary.VALIDATION_TYPE_STRICT_REQUIRED if strict else None
         source_kind = glossary_classifier.CLASSIFICATION_SOURCE_MANUAL if strict else None
@@ -130,6 +191,8 @@ def create_preview(*, library_id: int, owner_work_id: str, items: list[dict[str,
             "classification_source": source_kind,
             "classification_status": classification_status,
             "error_message": error,
+            "suggested_variants_json": None,
+            "approved_variants_json": None,
         })
     with job_store.session_scope() as session:
         active = session.scalars(select(job_store.GlossaryClassificationPreviewRecord).where(
@@ -182,6 +245,8 @@ def classify_preview(preview_id: str, *, library_name: str, department_code: str
                     item.validation_type, item.suggested_validation_type = result["validation_type"], result.get("suggested_validation_type")
                     item.classification_source, item.classification_status = result.get("classification_source"), result.get("classification_status")
                     item.classification_reason, item.classifier_model = result.get("classification_reason"), result.get("classifier_model")
+                    item.suggested_variants_json = _suggested_variants_json(result.get("suggested_variants"))
+                    item.approved_variants_json = None
                     item.status = ITEM_STATUS_CLASSIFIED
                 except Exception as exc:
                     item.validation_type = glossary.VALIDATION_TYPE_LEXICAL_REQUIRED
@@ -199,6 +264,7 @@ def review_item(
     validation_type: str,
     *,
     confirm_strict_downgrade: bool = False,
+    approved_variants: list[str] | None = None,
     include_all: bool = False,
 ):
     if validation_type not in glossary.VALIDATION_TYPES:
@@ -214,6 +280,12 @@ def review_item(
             raise ValueError("Invalid or duplicate preview items cannot be reviewed.")
         if item.strict_required and validation_type != glossary.VALIDATION_TYPE_STRICT_REQUIRED and not confirm_strict_downgrade:
             raise ValueError("Explicit confirmation is required to downgrade strict_required.")
+        if approved_variants is not None:
+            suggested = {variant["term"].casefold(): variant["term"] for variant in _stored_suggested_variants(item.suggested_variants_json)}
+            selected = _variant_list(approved_variants)
+            if any(variant.casefold() not in suggested for variant in selected):
+                raise ValueError("Approved variants must come from the AI suggestions.")
+            item.approved_variants_json = _variants_json(selected)
         before = _item_payload(item)
         now = _now()
         item.reviewed_validation_type, item.reviewed_at, item.updated_at = validation_type, now, now
@@ -251,6 +323,13 @@ def apply_preview(preview_id: str, owner_work_id: str, *, include_all: bool = Fa
             source = glossary_classifier.CLASSIFICATION_SOURCE_MANUAL if item.reviewed_validation_type else item.classification_source or glossary_classifier.CLASSIFICATION_SOURCE_LEGACY
             status = glossary_classifier.CLASSIFICATION_STATUS_MANUAL if item.reviewed_validation_type else item.classification_status or glossary_classifier.CLASSIFICATION_STATUS_NOT_CLASSIFIED
             glossary.set_department_glossary_entry_classification(entry_id, library_id=preview.library_id, validation_type=validation_type, classification_source=source, classification_status=status, suggested_validation_type=item.suggested_validation_type, classification_reason=item.classification_reason, classifier_model=item.classifier_model)
+            if validation_type == glossary.VALIDATION_TYPE_LEXICAL_REQUIRED:
+                for variant in _stored_variants(item.approved_variants_json):
+                    glossary.upsert_department_glossary_term_variant(
+                        entry_id=entry_id, library_id=preview.library_id,
+                        approved_variant=variant, status="approved",
+                        reviewed_by_work_id=owner_work_id,
+                    )
             glossary._record_glossary_audit_event(
                 session, action="classification_preview_apply",
                 target_type="classification_preview_item", target_id=item.id,

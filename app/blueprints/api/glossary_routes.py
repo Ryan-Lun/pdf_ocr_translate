@@ -464,6 +464,7 @@ def glossary_classification_preview_item_review(preview_id: str, item_id: str):
             preview_id, item_id, _current_owner_work_id() or "anonymous",
             str(payload.get("validation_type") or "").strip(),
             confirm_strict_downgrade=_parse_bool_param(payload.get("confirm_strict_downgrade")),
+            approved_variants=payload.get("approved_variants") if "approved_variants" in payload else None,
             include_all=include_all,
         )
     except ValueError as exc:

@@ -10,7 +10,7 @@ SCHEMA_GROUPS: dict[str, tuple[str, ...]] = {
     "jobs": ("jobs", "job_artifacts", "job_events", "editor_presence", "document_templates"),
     "logs": ("audit_logs", "system_error_logs"),
     "translation_memory": ("translation_memory_entries",),
-    "department_glossary": ("department_glossary_libraries", "department_glossary_entries", "glossary_audit_events"),
+    "department_glossary": ("department_glossary_libraries", "department_glossary_entries", "department_glossary_term_variants", "glossary_audit_events"),
     "auth": ("users", "roles", "user_roles"),
     "glossary_classification": ("glossary_classification_previews", "glossary_classification_preview_items"),
 }
@@ -121,7 +121,13 @@ REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
         "id", "preview_id", "item_id", "row_number", "source_term", "target_term",
         "strict_required", "status", "validation_type", "suggested_validation_type",
         "classification_source", "classification_status", "classification_reason",
-        "classifier_model", "reviewed_validation_type", "reviewed_at", "error_message",
+        "classifier_model", "suggested_variants_json", "approved_variants_json",
+                "classifier_model", "reviewed_validation_type", "reviewed_at", "error_message",
+        "created_at", "updated_at",
+    ),
+    "department_glossary_term_variants": (
+        "id", "entry_id", "library_id", "source_lang", "target_lang",
+        "approved_variant", "status", "reviewed_by_work_id", "reviewed_at",
         "created_at", "updated_at",
     ),
     "glossary_audit_events": (

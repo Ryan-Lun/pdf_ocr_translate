@@ -114,11 +114,14 @@ def _write_required_glossary_hits_from_key_map(
 
 def _serialize_glossary_terms(
     terms: tuple[glossary.RequiredGlossaryTerm, ...],
-) -> list[dict[str, str]]:
-    return [
-        {"id": term.id, "source": term.source, "target": term.target}
-        for term in terms
-    ]
+) -> list[dict[str, object]]:
+    serialized: list[dict[str, object]] = []
+    for term in terms:
+        item: dict[str, object] = {"id": term.id, "source": term.source, "target": term.target}
+        if term.approved_variants:
+            item["approved_variants"] = list(term.approved_variants)
+        serialized.append(item)
+    return serialized
 
 
 def _serialize_required_glossary_terms(
@@ -153,8 +156,10 @@ def _deserialize_required_glossary_terms(value: Any) -> tuple[glossary.RequiredG
         term_id = str(item.get("id") or "").strip()
         source = str(item.get("source") or "").strip()
         target = str(item.get("target") or "").strip()
+        raw_variants = item.get("approved_variants") or ()
+        variants = tuple(str(value).strip() for value in raw_variants if str(value).strip()) if isinstance(raw_variants, list) else ()
         if term_id and target:
-            terms.append(glossary.RequiredGlossaryTerm(id=term_id, source=source, target=target))
+            terms.append(glossary.RequiredGlossaryTerm(id=term_id, source=source, target=target, approved_variants=variants, variants_authoritative="approved_variants" in item))
     return tuple(terms)
 
 

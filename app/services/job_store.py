@@ -246,6 +246,8 @@ class GlossaryClassificationPreviewItemRecord(Base):
     classification_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
     classification_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
     classifier_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    suggested_variants_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_variants_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewed_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -312,6 +314,37 @@ class DepartmentGlossaryEntryRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class DepartmentGlossaryTermVariantRecord(Base):
+    __tablename__ = "department_glossary_term_variants"
+    __table_args__ = (
+        UniqueConstraint(
+            "entry_id",
+            "approved_variant",
+            "status",
+            name="UQ_department_glossary_term_variants_entry_variant_status",
+        ),
+        Index(
+            "IX_department_glossary_term_variants_lookup",
+            "library_id",
+            "source_lang",
+            "target_lang",
+            "status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entry_id: Mapped[int] = mapped_column(Integer, ForeignKey("department_glossary_entries.id"), nullable=False, index=True)
+    library_id: Mapped[int] = mapped_column(Integer, ForeignKey("department_glossary_libraries.id"), nullable=False, index=True)
+    source_lang: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_lang: Mapped[str] = mapped_column(String(20), nullable=False)
+    approved_variant: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="approved", index=True)
+    reviewed_by_work_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class TranslationMemoryEntryRecord(Base):
     __tablename__ = "translation_memory_entries"
     __table_args__ = (
@@ -365,6 +398,7 @@ REQUIRED_TABLES = (
     "translation_memory_entries",
     "department_glossary_libraries",
     "department_glossary_entries",
+    "department_glossary_term_variants",
     "glossary_audit_events",
 )
 
@@ -447,6 +481,19 @@ def _ensure_compatible_columns() -> None:
             tm_columns = existing_columns("translation_memory_entries")
             if tm_columns and "source_hash" not in tm_columns:
                 conn.execute(text(f"ALTER TABLE {qualified_table_name('translation_memory_entries', _engine)} ADD source_hash VARCHAR(64) NULL;"))
+        if "glossary_classification_preview_items" in table_names:
+            preview_columns = existing_columns("glossary_classification_preview_items")
+            for column_name, definition in (
+                ("suggested_variants_json", "NVARCHAR(MAX) NULL"),
+                ("approved_variants_json", "NVARCHAR(MAX) NULL"),
+            ):
+                if preview_columns and column_name not in preview_columns:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE {qualified_table_name('glossary_classification_preview_items', _engine)} "
+                            f"ADD {column_name} {definition};"
+                        )
+                    )
         if "department_glossary_entries" in table_names:
             glossary_columns = existing_columns("department_glossary_entries")
             if glossary_columns and "validation_type" not in glossary_columns:
@@ -493,6 +540,7 @@ def _assert_required_tables() -> None:
             'translation_memory_entries',
             'department_glossary_libraries',
             'department_glossary_entries',
+            'department_glossary_term_variants',
             'glossary_audit_events'
           );
         """

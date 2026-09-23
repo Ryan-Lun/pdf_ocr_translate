@@ -624,6 +624,7 @@ def test_department_glossary_schema_migration_and_sql_init_stay_aligned(monkeypa
     assert schema_control.SCHEMA_GROUPS["department_glossary"] == (
         "department_glossary_libraries",
         "department_glossary_entries",
+        "department_glossary_term_variants",
         "glossary_audit_events",
     )
 

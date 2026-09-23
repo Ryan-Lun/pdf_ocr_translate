@@ -21,24 +21,53 @@ CLASSIFICATION_STATUS_NOT_CLASSIFIED = "not_classified"
 
 VALIDATION_TYPE_LEXICAL_REQUIRED = "lexical_required"
 VALIDATION_TYPE_REFERENCE_ONLY = "reference_only"
-CLASSIFIER_ALLOWED_TYPES = frozenset(
-    {VALIDATION_TYPE_LEXICAL_REQUIRED, VALIDATION_TYPE_REFERENCE_ONLY}
-)
+CLASSIFIER_ALLOWED_TYPES = frozenset({VALIDATION_TYPE_LEXICAL_REQUIRED})
 MAX_REASON_LENGTH = 240
+MAX_VARIANTS = 12
+MAX_VARIANT_LENGTH = 500
 MAX_ATTEMPTS = 2
 
 _SYSTEM_PROMPT = """You classify approved Department Glossary term pairs.
 Return only a JSON object with exactly these fields:
-{"suggested_validation_type":"lexical_required|reference_only","reason":"short reason"}
+{"suggested_validation_type":"lexical_required","reason":"short reason","suggested_variants":[{"term":"records","kind":"inflection"},{"term":"define","kind":"derivation"}]}
 
 You must never return strict_required.
-Use lexical_required for professional, process, quality, technical, noun, or verb terms whose approved lexical choice should remain consistent. Use reference_only only for general writing preferences or non-essential common wording. When uncertain, use lexical_required.
-Do not change, correct, reinterpret, or suggest alternatives for source_term or target_term.
+Use lexical_required for every approved term whose target wording should remain consistent. Do not return reference_only; legacy reference_only data is migrated to lexical_required. When uncertain, use lexical_required.
+For every suggestion, return an object with exactly term and kind. kind must be inflection or derivation. Suggest every standard grammatical inflection that preserves the same technical concept. For a countable noun, include its standard plural form. For a verb, include only standard tense or participle forms when they are a normal use of the same term. Because every candidate is individually reviewed by a human before it can affect validation, err toward useful recall: suggest plausible same-root lexical-family forms that may be needed in natural professional English, including noun, verb, adjective, participle, and abstract-noun forms. For example, standard may suggest standards, standardize, standardized, and standardization; Precaution may suggest precautions and precautionary; definition may suggest define, defined, defining, definitions, and definable. Tag non-inflection forms as derivation. Derivations are only suggestions for human review; never treat them as interchangeable by default. Do not suggest capitalization-only differences. Return an empty suggested_variants array only when no safe inflection or same-root derivation exists. Never suggest synonyms, paraphrases, spelling corrections, or a different technical concept. Do not change, correct, reinterpret, or suggest alternatives for source_term or target_term.
 """
 
 
 def _clean_reason(value: object) -> str:
     return " ".join(str(value or "").split())[:MAX_REASON_LENGTH]
+
+
+def _clean_variants(value: object, target_term: str) -> list[dict[str, str]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    target_key = str(target_term or "").strip().casefold()
+    variants: list[dict[str, str]] = []
+    seen = set()
+    for raw in value:
+        if isinstance(raw, Mapping):
+            term = " ".join(str(raw.get("term") or "").split()).strip()
+            kind = str(raw.get("kind") or "").strip().lower()
+        else:
+            term = " ".join(str(raw or "").split()).strip()
+            kind = "inflection"
+        key = term.casefold()
+        if (
+            not term
+            or len(term) > MAX_VARIANT_LENGTH
+            or key == target_key
+            or key in seen
+            or kind not in {"inflection", "derivation"}
+        ):
+            continue
+        seen.add(key)
+        variants.append({"term": term, "kind": kind})
+        if len(variants) >= MAX_VARIANTS:
+            break
+    return variants
 
 
 def _fallback_result() -> dict[str, str | None]:
@@ -59,7 +88,7 @@ def _response_content(response: object) -> str:
         return ""
 
 
-def _parse_result(raw_content: str) -> dict[str, str | None] | None:
+def _parse_result(raw_content: str, *, target_term: str) -> dict[str, object] | None:
     try:
         payload = json.loads(raw_content)
     except (TypeError, json.JSONDecodeError):
@@ -67,10 +96,13 @@ def _parse_result(raw_content: str) -> dict[str, str | None] | None:
     if not isinstance(payload, Mapping):
         return None
     suggested_type = str(payload.get("suggested_validation_type") or "").strip().lower()
+    if suggested_type == VALIDATION_TYPE_REFERENCE_ONLY:
+        suggested_type = VALIDATION_TYPE_LEXICAL_REQUIRED
     reason = _clean_reason(payload.get("reason"))
+    variants = _clean_variants(payload.get("suggested_variants"), target_term)
     if suggested_type not in CLASSIFIER_ALLOWED_TYPES or not reason:
         return None
-    return {
+    result = {
         "validation_type": suggested_type,
         "classification_source": CLASSIFICATION_SOURCE_AI,
         "classification_status": CLASSIFICATION_STATUS_SUCCEEDED,
@@ -78,6 +110,9 @@ def _parse_result(raw_content: str) -> dict[str, str | None] | None:
         "classification_reason": reason,
         "classifier_model": state.DOC_TRANSLATE_MODEL,
     }
+    if variants:
+        result["suggested_variants"] = variants
+    return result
 
 
 def classify_single_entry(
@@ -115,7 +150,7 @@ def classify_single_entry(
                 ],
                 temperature=0,
             )
-            parsed = _parse_result(_response_content(response))
+            parsed = _parse_result(_response_content(response), target_term=target_term)
             if parsed is not None:
                 return parsed
             raise ValueError("Classifier response did not match the approved schema.")

@@ -18,6 +18,30 @@
 - Migration 或人工操作注意事項
 - 人工驗收結果
 
+## 0.11.0 - 2026-09-23
+
+### Added
+
+- 新增 SQL Server department_glossary_term_variants，將 Glossary 合法英文詞形變體改為可審核、可依部門詞彙庫與語言方向隔離管理的資料。
+- Glossary Classification Preview 現在可由 AI 提出 inflection 與 derivation 候選，並逐筆顯示；候選必須經人工勾選與套用後才會寫入正式詞彙變體。
+- 新增 Alembic migrations 0010_glossary_term_variants 與 0011_glossary_variant_suggestions。
+
+### Changed
+
+- strict_required 僅接受完全一致的指定譯詞；lexical_required 可接受完全一致譯詞與 SQL 中人工核准的合法變體。
+- AI 詞形建議改為較高召回率的同詞根候選策略，可建議名詞、動詞、形容詞、分詞與抽象名詞形式，但仍排除 synonym、拼字修正與不同技術概念。
+- 新流程不再產生 reference_only；既有 reference_only 於 migration 時轉為 lexical_required。
+
+### Migration
+
+- 正式部署前執行 alembic upgrade head，以套用 0010 與 0011。
+- 0010 會將既有 reference_only Glossary entry 轉換為 lexical_required；請先備份正式資料庫。
+
+### Validation
+
+- Glossary classifier、Classification Preview、SQL term variants 相關回歸測試：12 passed。
+- AI inflection / derivation 建議、逐筆人工核准與 SQL 寫入已完成人工驗收。
+
 ## 0.10.0 - 2026-09-23
 
 ### Added

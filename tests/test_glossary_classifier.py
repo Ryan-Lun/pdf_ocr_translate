@@ -39,15 +39,20 @@ def test_classifier_returns_allowlisted_ai_result(monkeypatch):
     )
 
     assert result == {
-        "validation_type": "reference_only",
+        "validation_type": "lexical_required",
         "classification_source": "ai",
         "classification_status": "succeeded",
-        "suggested_validation_type": "reference_only",
+        "suggested_validation_type": "lexical_required",
         "classification_reason": "一般用語。",
         "classifier_model": "doc-translate-model",
     }
     assert calls[0]["model"] == "doc-translate-model"
     assert calls[0]["temperature"] == 0
+    prompt = calls[0]["messages"][0]["content"]
+    assert "include its standard plural form" in prompt
+    assert "Do not suggest capitalization-only differences" in prompt
+    assert "standardization" in prompt
+    assert "Precaution may suggest precautions and precautionary" in prompt
 
 
 def test_classifier_invalid_response_retries_then_uses_safe_lexical_fallback(monkeypatch):
@@ -96,3 +101,27 @@ def test_classifier_without_azure_configuration_does_not_create_client(monkeypat
     assert result["validation_type"] == "lexical_required"
     assert result["classification_source"] == "fallback"
     assert result["classification_status"] == "failed"
+
+def test_classifier_returns_bounded_variant_suggestions(monkeypatch):
+    _configured_classifier(monkeypatch)
+
+    class Client:
+        chat = SimpleNamespace(
+            completions=SimpleNamespace(
+                create=lambda **kwargs: _response(
+                    "{\"suggested_validation_type\":\"lexical_required\",\"reason\":\"可接受詞形變化\",\"suggested_variants\":[{\"term\":\"records\",\"kind\":\"inflection\"},{\"term\":\"recorded\",\"kind\":\"inflection\"},{\"term\":\"define\",\"kind\":\"derivation\"},{\"term\":\"log\",\"kind\":\"unsupported\"}]}"
+                )
+            )
+        )
+
+    result = glossary_classifier.classify_single_entry(
+        source_term="紀錄",
+        target_term="Record",
+        source_lang="zh",
+        target_lang="en",
+        library_name="品保部",
+        department_code="QA",
+        client_factory=Client,
+    )
+
+    assert result["suggested_variants"] == [{"term": "records", "kind": "inflection"}, {"term": "recorded", "kind": "inflection"}, {"term": "define", "kind": "derivation"}]

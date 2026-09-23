@@ -143,6 +143,7 @@ class DepartmentGlossaryEntry:
     notes: str | None = None
     created_by_work_id: str | None = None
     updated_by_work_id: str | None = None
+    approved_variants: tuple[str, ...] = ()
 
 
 IMPORT_ACTION_CREATED = "created"
@@ -253,6 +254,8 @@ class RequiredGlossaryTerm:
     id: str
     source: str
     target: str
+    approved_variants: tuple[str, ...] = ()
+    variants_authoritative: bool = False
 
 
 @dataclass(frozen=True)
@@ -260,6 +263,8 @@ class TranslationGlossaryEntry:
     source: str
     target: str
     validation_type: str = VALIDATION_TYPE_STRICT_REQUIRED
+    approved_variants: tuple[str, ...] = ()
+    variants_authoritative: bool = False
 
 
 @dataclass(frozen=True)
@@ -420,7 +425,7 @@ def _library_from_record(record: job_store.DepartmentGlossaryLibraryRecord) -> D
     )
 
 
-def _entry_from_record(record: job_store.DepartmentGlossaryEntryRecord) -> DepartmentGlossaryEntry:
+def _entry_from_record(record: job_store.DepartmentGlossaryEntryRecord, *, approved_variants: tuple[str, ...] = ()) -> DepartmentGlossaryEntry:
     return DepartmentGlossaryEntry(
         entry_id=int(record.id),
         library_id=int(record.library_id),
@@ -442,6 +447,7 @@ def _entry_from_record(record: job_store.DepartmentGlossaryEntryRecord) -> Depar
         notes=record.notes,
         created_by_work_id=record.created_by_work_id,
         updated_by_work_id=record.updated_by_work_id,
+        approved_variants=approved_variants,
     )
 
 
@@ -1203,6 +1209,85 @@ def set_department_glossary_entry_classification(
         return _entry_from_record(record)
 
 
+def upsert_department_glossary_term_variant(
+    *,
+    entry_id: int,
+    library_id: int,
+    approved_variant: str,
+    status: str = "approved",
+    reviewed_by_work_id: str | None = None,
+) -> int:
+    variant = " ".join(str(approved_variant or "").split()).strip()
+    cleaned_status = str(status or "approved").strip().lower()
+    if not variant:
+        raise ValueError("Approved glossary variant is required.")
+    if cleaned_status not in {"approved", "disabled"}:
+        raise ValueError("Unsupported glossary variant status.")
+    with job_store.session_scope() as session:
+        entry = session.get(job_store.DepartmentGlossaryEntryRecord, int(entry_id))
+        if entry is None or int(entry.library_id) != int(library_id):
+            raise ValueError("Department Glossary entry not found.")
+        if entry.validation_type != VALIDATION_TYPE_LEXICAL_REQUIRED:
+            raise ValueError("Only lexical_required glossary entries can have variants.")
+        record = session.scalar(
+            select(job_store.DepartmentGlossaryTermVariantRecord)
+            .where(job_store.DepartmentGlossaryTermVariantRecord.entry_id == int(entry_id))
+            .where(job_store.DepartmentGlossaryTermVariantRecord.approved_variant == variant)
+            .order_by(job_store.DepartmentGlossaryTermVariantRecord.id.asc())
+        )
+        now = job_store.utcnow()
+        if record is None:
+            record = job_store.DepartmentGlossaryTermVariantRecord(
+                entry_id=int(entry_id),
+                library_id=int(entry.library_id),
+                source_lang=entry.source_lang,
+                target_lang=entry.target_lang,
+                approved_variant=variant,
+                status=cleaned_status,
+                reviewed_by_work_id=str(reviewed_by_work_id or "").strip() or None,
+                reviewed_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(record)
+            session.flush()
+            return int(record.id)
+        record.status = cleaned_status
+        record.reviewed_by_work_id = str(reviewed_by_work_id or "").strip() or record.reviewed_by_work_id
+        record.reviewed_at = now
+        record.updated_at = now
+        session.flush()
+        return int(record.id)
+
+
+def list_department_glossary_term_variants(
+    entry_id: int,
+    *,
+    approved_only: bool = True,
+) -> list[dict[str, object]]:
+    with job_store.session_scope() as session:
+        stmt = select(job_store.DepartmentGlossaryTermVariantRecord).where(
+            job_store.DepartmentGlossaryTermVariantRecord.entry_id == int(entry_id)
+        )
+        if approved_only:
+            stmt = stmt.where(job_store.DepartmentGlossaryTermVariantRecord.status == "approved")
+        rows = session.scalars(stmt.order_by(job_store.DepartmentGlossaryTermVariantRecord.id.asc())).all()
+        return [
+            {
+                "id": int(row.id),
+                "entry_id": int(row.entry_id),
+                "library_id": int(row.library_id),
+                "source_lang": row.source_lang,
+                "target_lang": row.target_lang,
+                "approved_variant": row.approved_variant,
+                "status": row.status,
+                "reviewed_by_work_id": row.reviewed_by_work_id,
+                "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
+            }
+            for row in rows
+        ]
+
+
 def disable_department_glossary_entry(
     entry_id: int,
     *,
@@ -1258,7 +1343,30 @@ def list_department_glossary_entries(
             job_store.DepartmentGlossaryEntryRecord.priority.desc(),
             job_store.DepartmentGlossaryEntryRecord.id.asc(),
         )
-        return [_entry_from_record(record) for record in session.scalars(stmt).all()]
+        records = session.scalars(stmt).all()
+        if not records:
+            return []
+        variant_rows = session.scalars(
+            select(job_store.DepartmentGlossaryTermVariantRecord)
+            .where(job_store.DepartmentGlossaryTermVariantRecord.entry_id.in_([int(record.id) for record in records]))
+            .where(job_store.DepartmentGlossaryTermVariantRecord.library_id == int(library_id))
+            .where(job_store.DepartmentGlossaryTermVariantRecord.source_lang == (_normalize_glossary_lang(source_lang) if source_lang is not None else job_store.DepartmentGlossaryTermVariantRecord.source_lang))
+            .where(job_store.DepartmentGlossaryTermVariantRecord.target_lang == (_normalize_glossary_lang(target_lang) if target_lang is not None else job_store.DepartmentGlossaryTermVariantRecord.target_lang))
+            .where(job_store.DepartmentGlossaryTermVariantRecord.status == "approved")
+            .order_by(job_store.DepartmentGlossaryTermVariantRecord.id.asc())
+        ).all()
+        variants_by_entry: dict[int, list[str]] = {}
+        for variant in variant_rows:
+            value = str(variant.approved_variant or "").strip()
+            if value:
+                variants_by_entry.setdefault(int(variant.entry_id), []).append(value)
+        return [
+            _entry_from_record(
+                record,
+                approved_variants=tuple(variants_by_entry.get(int(record.id), ())),
+            )
+            for record in records
+        ]
 
 
 def load_department_glossary_pairs(
@@ -1405,6 +1513,7 @@ def _department_entry_to_payload(entry: DepartmentGlossaryEntry) -> dict[str, st
         "validation_type": entry.validation_type,
         "priority": entry.priority,
         "notes": entry.notes,
+        **({"approved_variants": list(entry.approved_variants)} if entry.approved_variants else {}),
     }
 
 
@@ -2180,13 +2289,14 @@ def current_department_glossary_context(
         entry = _entry_to_translation_glossary_entry(raw_entry)
         if entry is None:
             continue
-        entry_snapshot.append(
-            {
-                "source_term": entry.source,
-                "target_term": entry.target,
-                "validation_type": entry.validation_type,
-            }
-        )
+        snapshot = {
+            "source_term": entry.source,
+            "target_term": entry.target,
+            "validation_type": entry.validation_type,
+        }
+        if entry.approved_variants:
+            snapshot["approved_variants"] = list(entry.approved_variants)
+        entry_snapshot.append(snapshot)
     context: dict[str, object] = {
         "source": source,
         "library_id": None,
@@ -2864,18 +2974,25 @@ def apply_glossary(
 
 
 def _entry_to_translation_glossary_entry(entry: object) -> TranslationGlossaryEntry | None:
+    approved_variants: tuple[str, ...] = ()
+    variants_authoritative = False
     if isinstance(entry, TranslationGlossaryEntry):
         source = entry.source
         target = entry.target
         validation_type = entry.validation_type
+        approved_variants = entry.approved_variants
     elif isinstance(entry, DepartmentGlossaryEntry):
         source = entry.source_term
         target = entry.target_term
         validation_type = entry.validation_type
+        approved_variants = entry.approved_variants
+        variants_authoritative = isinstance(entry, DepartmentGlossaryEntry) and entry.validation_type == VALIDATION_TYPE_LEXICAL_REQUIRED
     elif isinstance(entry, Mapping):
         source = entry.get("source_term") or entry.get("cn") or entry.get("source")
         target = entry.get("target_term") or entry.get("en") or entry.get("target")
         validation_type = entry.get("validation_type")
+        raw_variants = entry.get("approved_variants") or entry.get("variants") or ()
+        approved_variants = tuple(str(value).strip() for value in raw_variants if str(value).strip()) if isinstance(raw_variants, (list, tuple)) else ()
     elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
         source = entry[0]
         target = entry[1]
@@ -2892,6 +3009,8 @@ def _entry_to_translation_glossary_entry(entry: object) -> TranslationGlossaryEn
         validation_type=_clean_department_glossary_validation_type(
             str(validation_type or VALIDATION_TYPE_STRICT_REQUIRED)
         ),
+        approved_variants=approved_variants,
+        variants_authoritative=variants_authoritative,
     )
 
 
@@ -2916,6 +3035,8 @@ def typed_glossary_entries_for_translation(
                 source=source,
                 target=target,
                 validation_type=entry.validation_type,
+                approved_variants=entry.approved_variants,
+                variants_authoritative=entry.variants_authoritative,
             )
         )
     typed_entries.sort(key=lambda item: len(item.source), reverse=True)
@@ -2977,28 +3098,6 @@ def optional_reference_terms_prompt(
     )
 
 
-def _plural_variants_for_term(normalized_target: str) -> tuple[str, ...]:
-    words = normalized_target.split(" ")
-    if not words:
-        return ()
-    last = words[-1]
-    variants = {last}
-    if last.endswith("ies") and len(last) > 3:
-        variants.add(last[:-3] + "y")
-    if last.endswith("es") and len(last) > 2:
-        variants.add(last[:-2])
-    if last.endswith("s") and len(last) > 1:
-        variants.add(last[:-1])
-    if re.search(r"(?:s|x|z|ch|sh)$", last):
-        variants.add(last + "es")
-    elif last.endswith("y") and len(last) > 1 and last[-2] not in "aeiou":
-        variants.add(last[:-1] + "ies")
-    else:
-        variants.add(last + "s")
-    variants.discard(last)
-    return tuple(" ".join([*words[:-1], variant]) for variant in sorted(variants) if variant)
-
-
 def _contains_normalized_required_term(normalized_text: str, normalized_term: str) -> bool:
     if not normalized_term:
         return False
@@ -3006,28 +3105,28 @@ def _contains_normalized_required_term(normalized_text: str, normalized_term: st
     return re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", normalized_text) is not None
 
 
-def _soft_glossary_match(text: str, target: str) -> GlossarySoftMatch | None:
+def _soft_glossary_match(text: str, target: str, approved_variants: Iterable[str] = (), allow_legacy_variants: bool = False) -> GlossarySoftMatch | None:
     normalized_text = _normalize_required_glossary_match_text(text)
     normalized_target = _normalize_required_glossary_match_text(target)
     if not normalized_target:
         return None
     if _contains_normalized_required_term(normalized_text, normalized_target):
         return GlossarySoftMatch("", target, target, "exact")
-    for variant in _plural_variants_for_term(normalized_target):
-        if variant and _contains_normalized_required_term(normalized_text, variant):
-            return GlossarySoftMatch("", target, variant, "plural")
-    # Reuse the curated Stage 2 variant allow-list for first-phase lexical validation.
-    try:
+    variants = tuple(approved_variants)
+    if allow_legacy_variants and not variants:
         from . import translation_post_edit
-
-        if translation_post_edit.required_glossary_term_match_count(
-            text,
-            target,
-            allow_variants=True,
-        ) > 0:
-            return GlossarySoftMatch("", target, target, "curated_variant")
-    except Exception:
-        return None
+        variants = translation_post_edit._REQUIRED_GLOSSARY_VARIANTS.get(normalized_target, ())
+        if not variants and re.fullmatch(r"[a-z]+", normalized_target):
+            if normalized_target.endswith("y") and len(normalized_target) > 1 and normalized_target[-2] not in "aeiou":
+                variants = (normalized_target[:-1] + "ies",)
+            elif normalized_target.endswith(("s", "x", "z", "ch", "sh")):
+                variants = (normalized_target + "es",)
+            else:
+                variants = (normalized_target + "s",)
+    for variant in variants:
+        normalized_variant = _normalize_required_glossary_match_text(variant)
+        if normalized_variant and _contains_normalized_required_term(normalized_text, normalized_variant):
+            return GlossarySoftMatch("", target, variant, "plural" if allow_legacy_variants and not approved_variants else "approved_variant")
     return None
 
 
@@ -3039,7 +3138,7 @@ def evaluate_glossary_validation(
     soft_matches: list[GlossarySoftMatch] = []
     soft_misses: list[GlossarySoftMiss] = []
     for term in application.lexical_terms:
-        match = _soft_glossary_match(translated_text, term.target)
+        match = _soft_glossary_match(translated_text, term.target, term.approved_variants, not term.variants_authoritative)
         if match is None:
             soft_misses.append(GlossarySoftMiss(term.source, term.target))
             continue
@@ -3106,6 +3205,8 @@ def apply_required_glossary_terms(
                     id=term_id,
                     source=entry.source,
                     target=entry.target,
+                    approved_variants=entry.approved_variants if entry.validation_type == VALIDATION_TYPE_LEXICAL_REQUIRED else (),
+                    variants_authoritative=entry.variants_authoritative,
                 )
                 if entry.validation_type == VALIDATION_TYPE_STRICT_REQUIRED:
                     required_terms.append(term)
@@ -3141,6 +3242,7 @@ def apply_required_glossary_terms(
                     id=f"ref_{reference_index:04d}",
                     source=entry.source,
                     target=entry.target,
+                    approved_variants=entry.approved_variants if entry.validation_type == VALIDATION_TYPE_LEXICAL_REQUIRED else (),
                 )
             )
             reference_index += 1
