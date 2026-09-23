@@ -43,6 +43,7 @@ def test_api_route_split_preserves_existing_urls_and_endpoint_names(app):
         ("api.glossary_classification_preview_get", "/api/glossary/classification-previews/<preview_id>", "GET"),
         ("api.glossary_classification_preview_item_review", "/api/glossary/classification-previews/<preview_id>/items/<item_id>", "PATCH"),
         ("api.glossary_classification_preview_apply", "/api/glossary/classification-previews/<preview_id>/apply", "POST"),
+        ("api.glossary_classification_preview_discard", "/api/glossary/classification-previews/<preview_id>/discard", "POST"),
         ("api.glossary_system_export", "/api/glossary/system-export", "GET"),
         ("api.glossary_system_import_apply", "/api/glossary/system-import-apply", "POST"),
         ("api.glossary_system_import_preview", "/api/glossary/system-import-preview", "POST"),

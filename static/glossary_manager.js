@@ -31,6 +31,7 @@ const classificationPreviewSummaryEl = document.getElementById("classificationPr
 const classificationPreviewFilterEl = document.getElementById("classificationPreviewFilter");
 const classificationPreviewRowsEl = document.getElementById("classificationPreviewRows");
 const applyClassificationPreviewBtn = document.getElementById("applyClassificationPreviewBtn");
+const discardClassificationPreviewBtn = document.getElementById("discardClassificationPreviewBtn");
 const glossaryCurrentLibraryTitleEl = document.getElementById("glossaryCurrentLibraryTitle");
 const effectiveCountEl = document.getElementById("effectiveCount");
 const systemCountEl = document.getElementById("systemCount");
@@ -69,6 +70,7 @@ const glossaryState = {
   mode: "new",
   pendingSystemImport: null,
   classificationPreview: null,
+  classificationPreviewPollToken: 0,
   libraries: [],
   selectedLibraryId: null,
   selectedLibrarySnapshot: null,
@@ -978,18 +980,19 @@ function renderClassificationPreview(preview) {
   classificationPreviewPanelEl.hidden = false;
   const counts = preview.counts || {};
   if (classificationPreviewSummaryEl) classificationPreviewSummaryEl.textContent = `進度 ${preview.completed_count}/${preview.total_count}｜人工/既有 ${counts.manual_strict || 0}｜AI lexical ${counts.ai_lexical || 0}｜reference-only ${counts.ai_reference_only || 0}｜fallback ${counts.fallback || 0}｜無效 ${counts.invalid || 0}｜重複 ${counts.duplicate || 0}`;
-  const filter = classificationPreviewFilterEl?.value || "all";
-  const rows = (preview.items || []).filter((item) => filter === "all" || item.status === filter);
-  classificationPreviewRowsEl.innerHTML = rows.length ? `<div class="glossary-import-table-wrap"><table class="glossary-import-table glossary-import-table--preview"><thead><tr><th>列</th><th>來源詞</th><th>指定譯詞</th><th>狀態</th><th>分類</th><th>覆寫</th></tr></thead><tbody>${rows.map((item) => `<tr><td>${item.row_number}</td><td>${escapeHtml(item.source_term || "")}</td><td>${escapeHtml(item.target_term || "")}</td><td>${escapeHtml(item.status || "")}</td><td>${escapeHtml(item.validation_type || item.suggested_validation_type || "待分類")}</td><td><select data-classification-item="${escapeHtml(item.id)}" ${["invalid", "duplicate"].includes(item.status) ? "disabled" : ""}><option value="">不覆寫</option><option value="lexical_required">lexical_required</option><option value="reference_only">reference_only</option><option value="strict_required">strict_required</option></select></td></tr>`).join("")}</tbody></table></div>` : "<p>沒有符合條件的項目。</p>";
+  const filter = classificationPreviewFilterEl?.value || "all"; const displayStatus = (item) => preview.status === "discarded" ? "discarded" : (item.status || ""); const rows = (preview.items || []).filter((item) => filter === "all" || displayStatus(item) === filter); classificationPreviewRowsEl.innerHTML = rows.length ? `<div class="glossary-import-table-wrap"><table class="glossary-import-table glossary-import-table--preview"><thead><tr><th>列</th><th>來源詞</th><th>指定譯詞</th><th>狀態</th><th>分類</th><th>覆寫</th></tr></thead><tbody>${rows.map((item) => `<tr><td>${item.row_number}</td><td>${escapeHtml(item.source_term || "")}</td><td>${escapeHtml(item.target_term || "")}</td><td>${escapeHtml(displayStatus(item))}</td><td>${escapeHtml(item.validation_type || item.suggested_validation_type || "待分類")}</td><td><select data-classification-item="${escapeHtml(item.id)}" data-strict-required="${item.strict_required ? "true" : "false"}" ${preview.status === "discarded" || ["invalid", "duplicate"].includes(item.status) ? "disabled" : ""}><option value="">不覆寫</option><option value="lexical_required">lexical_required</option><option value="reference_only">reference_only</option><option value="strict_required">strict_required</option></select></td></tr>`).join("")}</tbody></table></div>` : "<p>沒有符合條件的項目。</p>";
   if (applyClassificationPreviewBtn) applyClassificationPreviewBtn.disabled = preview.status !== "completed" || !glossaryCanWrite;
+  if (discardClassificationPreviewBtn) discardClassificationPreviewBtn.disabled = !["queued", "running", "completed"].includes(preview.status) || !glossaryCanWrite;
 }
 async function pollClassificationPreview(previewId) {
-  const res = await fetch(`/api/glossary/classification-previews/${encodeURIComponent(previewId)}`);
+  const pollToken = glossaryState.classificationPreviewPollToken;
+  const res = await fetch(`/api/glossary/classification-previews/${encodeURIComponent(previewId)}?t=${Date.now()}`, { cache: "no-store" });
   const payload = await res.json().catch(() => ({}));
+  if (pollToken !== glossaryState.classificationPreviewPollToken) return;
   if (!res.ok || payload.ok === false) throw new Error(payload.error || "讀取分類預覽失敗");
   renderClassificationPreview(payload.preview);
   const status = payload.preview.status;
-  if (!["completed", "failed", "applied"].includes(status)) {
+  if (!["completed", "failed", "applied", "discarded"].includes(status)) {
     setClassificationPreviewStatus(`分類處理中：${payload.preview.completed_count}/${payload.preview.total_count}`);
     window.setTimeout(() => pollClassificationPreview(previewId).catch((error) => setClassificationPreviewStatus(error.message, true)), 1500);
   } else setClassificationPreviewStatus(status === "completed" ? "分類完成，可檢查後套用。" : `分類預覽狀態：${status}`);
@@ -998,6 +1001,7 @@ async function createClassificationPreview() {
   if (!requireGlossaryWrite(setClassificationPreviewStatus)) return;
   const file = classificationPreviewFileEl?.files?.[0];
   if (!file) return setClassificationPreviewStatus("請先選擇 .xlsx 或 .json 詞彙檔案。", true);
+  glossaryState.classificationPreviewPollToken += 1;
   const formData = new FormData(); formData.append("file", file);
   setClassificationPreviewStatus(`正在建立 ${file.name} 的分類預覽...`);
   try {
@@ -1136,27 +1140,49 @@ activateLibraryBtn?.addEventListener("click", activateCurrentLibrary);
 disableLibraryBtn?.addEventListener("click", disableCurrentLibrary);
 createClassificationPreviewBtn?.addEventListener("click", createClassificationPreview);
 classificationPreviewFilterEl?.addEventListener("change", () => renderClassificationPreview(glossaryState.classificationPreview));
-applyClassificationPreviewBtn?.addEventListener("click", async () => {
 classificationPreviewRowsEl?.addEventListener("change", async (event) => {
   const select = event.target.closest("select[data-classification-item]");
   if (!select || !select.value || !glossaryState.classificationPreview) return;
+  const preview = glossaryState.classificationPreview;
+  const item = (preview.items || []).find((candidate) => String(candidate.id) === String(select.dataset.classificationItem));
+  const currentValue = item?.reviewed_validation_type || item?.validation_type || "";
+  const downgradingStrict = item?.strict_required && select.value !== "strict_required";
+  if (downgradingStrict && !window.confirm("此詞彙原本標記為 strict_required，確定要降級為非 strict 嗎？")) {
+    select.value = currentValue;
+    return;
+  }
   try {
-    const preview = glossaryState.classificationPreview;
-    const res = await fetch(`/api/glossary/classification-previews/${encodeURIComponent(preview.id)}/items/${encodeURIComponent(select.dataset.classificationItem)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ validation_type: select.value }) });
+    const res = await fetch("/api/glossary/classification-previews/" + encodeURIComponent(preview.id) + "/items/" + encodeURIComponent(select.dataset.classificationItem), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ validation_type: select.value, confirm_strict_downgrade: Boolean(downgradingStrict) }) });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok || payload.ok === false) throw new Error(payload.error || "儲存分類覆寫失敗");
     await pollClassificationPreview(preview.id);
   } catch (error) { setClassificationPreviewStatus(error.message || "儲存分類覆寫失敗", true); }
 });
+applyClassificationPreviewBtn?.addEventListener("click", async () => {
   const preview = glossaryState.classificationPreview;
   if (!preview) return;
   try {
-    const res = await fetch(`/api/glossary/classification-previews/${encodeURIComponent(preview.id)}/apply`, { method: "POST" });
+    const res = await fetch("/api/glossary/classification-previews/" + encodeURIComponent(preview.id) + "/apply", { method: "POST" });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok || payload.ok === false) throw new Error(payload.error || "套用分類預覽失敗");
-    setClassificationPreviewStatus(`已套用 ${payload.applied} 筆詞彙。`);
+    setClassificationPreviewStatus("已套用 " + payload.applied + " 筆詞彙。");
     await loadGlossaryLibrary();
   } catch (error) { setClassificationPreviewStatus(error.message || "套用分類預覽失敗", true); }
+});
+discardClassificationPreviewBtn?.addEventListener("click", async () => {
+  const preview = glossaryState.classificationPreview;
+  if (!preview || !window.confirm("確定捨棄這份分類預覽？捨棄後必須重新上傳檔案。")) return;
+  try {
+    const res = await fetch("/api/glossary/classification-previews/" + encodeURIComponent(preview.id) + "/discard", { method: "POST" });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || payload.ok === false) throw new Error(payload.error || "捨棄分類預覽失敗");
+    glossaryState.classificationPreview = null;
+    glossaryState.classificationPreviewPollToken += 1;
+    if (classificationPreviewPanelEl) classificationPreviewPanelEl.hidden = true;
+    if (classificationPreviewRowsEl) classificationPreviewRowsEl.innerHTML = "";
+    if (classificationPreviewSummaryEl) classificationPreviewSummaryEl.textContent = "";
+    setClassificationPreviewStatus("已捨棄分類預覽。");
+  } catch (error) { setClassificationPreviewStatus(error.message || "捨棄分類預覽失敗", true); }
 });
 previewSystemGlossaryBtn?.addEventListener("click", previewSystemGlossaryImport);
 applySystemGlossaryBtn?.addEventListener("click", applySystemGlossaryImport);

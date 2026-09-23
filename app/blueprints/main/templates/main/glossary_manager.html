@@ -204,6 +204,7 @@
                     </select>
                   </label>
                   <button id="applyClassificationPreviewBtn" class="primary" type="button" data-write-control disabled{% if not glossary_can_write %} hidden aria-disabled="true"{% endif %}>套用已完成分類</button>
+                  <button id="discardClassificationPreviewBtn" class="danger" type="button" data-write-control disabled{% if not glossary_can_write %} hidden aria-disabled="true"{% endif %}>捨棄預覽</button>
                 </div>
                 <div id="classificationPreviewRows" class="glossary-import-preview-content"></div>
               </div>

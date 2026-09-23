@@ -463,11 +463,28 @@ def glossary_classification_preview_item_review(preview_id: str, item_id: str):
         item = glossary_classification_preview.review_item(
             preview_id, item_id, _current_owner_work_id() or "anonymous",
             str(payload.get("validation_type") or "").strip(),
+            confirm_strict_downgrade=_parse_bool_param(payload.get("confirm_strict_downgrade")),
             include_all=include_all,
         )
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     return jsonify({"ok": True, "item": item})
+
+
+@api_bp.route("/glossary/classification-previews/<preview_id>/discard", methods=["POST"], endpoint="glossary_classification_preview_discard")
+def glossary_classification_preview_discard(preview_id: str):
+    forbidden = _require_glossary_admin_for_write()
+    if forbidden is not None:
+        return forbidden
+    include_all = bool(current_app.config.get("AUTH_ENABLED", False) and authz_service.user_is_admin(current_user))
+    try:
+        glossary_classification_preview.discard_preview(
+            preview_id, _current_owner_work_id() or "anonymous", include_all=include_all
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    jobs.notify_jobs_update()
+    return jsonify({"ok": True, "discarded": True})
 
 
 @api_bp.route("/glossary/classification-previews/<preview_id>/apply", methods=["POST"], endpoint="glossary_classification_preview_apply")

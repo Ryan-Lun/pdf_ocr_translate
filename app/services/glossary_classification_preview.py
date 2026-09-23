@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from . import glossary, glossary_classifier, job_store
 
@@ -12,6 +12,7 @@ PREVIEW_STATUS_RUNNING = "running"
 PREVIEW_STATUS_COMPLETED = "completed"
 PREVIEW_STATUS_FAILED = "failed"
 PREVIEW_STATUS_APPLIED = "applied"
+PREVIEW_STATUS_DISCARDED = "discarded"
 ITEM_STATUS_PENDING = "pending"
 ITEM_STATUS_CLASSIFIED = "classified"
 ITEM_STATUS_MANUAL = "manual"
@@ -72,7 +73,11 @@ def _get_preview(session, preview_id: str, owner_work_id: str, include_all: bool
     preview = session.get(job_store.GlossaryClassificationPreviewRecord, preview_id)
     if preview is None or (not include_all and preview.owner_work_id != owner_work_id):
         raise ValueError("Classification preview not found.")
-    if preview.expires_at < _now() and preview.status not in {PREVIEW_STATUS_APPLIED, PREVIEW_STATUS_FAILED}:
+    if preview.expires_at < _now() and preview.status not in {
+        PREVIEW_STATUS_APPLIED,
+        PREVIEW_STATUS_FAILED,
+        PREVIEW_STATUS_DISCARDED,
+    }:
         preview.status = PREVIEW_STATUS_FAILED
         preview.updated_at = _now()
     return preview
@@ -128,9 +133,12 @@ def create_preview(*, library_id: int, owner_work_id: str, items: list[dict[str,
         })
     with job_store.session_scope() as session:
         active = session.scalars(select(job_store.GlossaryClassificationPreviewRecord).where(
-            job_store.GlossaryClassificationPreviewRecord.owner_work_id == owner_work_id,
             job_store.GlossaryClassificationPreviewRecord.library_id == int(library_id),
-            job_store.GlossaryClassificationPreviewRecord.status.in_([PREVIEW_STATUS_QUEUED, PREVIEW_STATUS_RUNNING]),
+            job_store.GlossaryClassificationPreviewRecord.status.in_([
+                PREVIEW_STATUS_QUEUED,
+                PREVIEW_STATUS_RUNNING,
+                PREVIEW_STATUS_COMPLETED,
+            ]),
             job_store.GlossaryClassificationPreviewRecord.expires_at > now,
         )).first()
         if active is not None:
@@ -154,11 +162,15 @@ def classify_preview(preview_id: str, *, library_name: str, department_code: str
         preview = session.get(job_store.GlossaryClassificationPreviewRecord, preview_id)
         if preview is None:
             raise ValueError("Classification preview not found.")
+        if preview.status in {PREVIEW_STATUS_DISCARDED, PREVIEW_STATUS_APPLIED}:
+            return
         preview.status, preview.updated_at = PREVIEW_STATUS_RUNNING, _now()
     while True:
         with job_store.session_scope() as session:
             preview = session.get(job_store.GlossaryClassificationPreviewRecord, preview_id)
             if preview is None:
+                return
+            if preview.status in {PREVIEW_STATUS_DISCARDED, PREVIEW_STATUS_APPLIED}:
                 return
             items = list(session.scalars(select(job_store.GlossaryClassificationPreviewItemRecord).where(job_store.GlossaryClassificationPreviewItemRecord.preview_id == preview_id, job_store.GlossaryClassificationPreviewItemRecord.status == ITEM_STATUS_PENDING).order_by(job_store.GlossaryClassificationPreviewItemRecord.row_number).limit(BATCH_SIZE)).all())
             if not items:
@@ -180,15 +192,39 @@ def classify_preview(preview_id: str, *, library_name: str, department_code: str
             preview.updated_at = _now()
 
 
-def review_item(preview_id: str, item_id: str, owner_work_id: str, validation_type: str, *, include_all: bool = False):
+def review_item(
+    preview_id: str,
+    item_id: str,
+    owner_work_id: str,
+    validation_type: str,
+    *,
+    confirm_strict_downgrade: bool = False,
+    include_all: bool = False,
+):
     if validation_type not in glossary.VALIDATION_TYPES:
         raise ValueError("Unsupported validation_type.")
     with job_store.session_scope() as session:
-        _get_preview(session, preview_id, owner_work_id, include_all)
+        preview = _get_preview(session, preview_id, owner_work_id, include_all)
+        if preview.status != PREVIEW_STATUS_COMPLETED:
+            raise ValueError("Classification preview must be completed before review.")
         item = session.scalars(select(job_store.GlossaryClassificationPreviewItemRecord).where(job_store.GlossaryClassificationPreviewItemRecord.preview_id == preview_id, job_store.GlossaryClassificationPreviewItemRecord.item_id == item_id)).first()
         if item is None:
             raise ValueError("Classification preview item not found.")
-        item.reviewed_validation_type, item.reviewed_at, item.updated_at = validation_type, _now(), _now()
+        if item.status in {ITEM_STATUS_INVALID, ITEM_STATUS_DUPLICATE}:
+            raise ValueError("Invalid or duplicate preview items cannot be reviewed.")
+        if item.strict_required and validation_type != glossary.VALIDATION_TYPE_STRICT_REQUIRED and not confirm_strict_downgrade:
+            raise ValueError("Explicit confirmation is required to downgrade strict_required.")
+        before = _item_payload(item)
+        now = _now()
+        item.reviewed_validation_type, item.reviewed_at, item.updated_at = validation_type, now, now
+        item.status = ITEM_STATUS_MANUAL
+        item.classification_source = glossary_classifier.CLASSIFICATION_SOURCE_MANUAL
+        item.classification_status = glossary_classifier.CLASSIFICATION_STATUS_MANUAL
+        glossary._record_glossary_audit_event(
+            session, action="classification_preview_review",
+            target_type="classification_preview_item", target_id=item.id,
+            before=before, after=_item_payload(item), actor_work_id=owner_work_id, created_at=now,
+        )
         return _item_payload(item)
 
 
@@ -197,18 +233,55 @@ def apply_preview(preview_id: str, owner_work_id: str, *, include_all: bool = Fa
         preview = _get_preview(session, preview_id, owner_work_id, include_all)
         if preview.status != PREVIEW_STATUS_COMPLETED:
             raise ValueError("Classification preview is not ready to apply.")
+        glossary.resolve_selected_department_glossary(preview.library_id, require_active=True)
         items = list(session.scalars(select(job_store.GlossaryClassificationPreviewItemRecord).where(job_store.GlossaryClassificationPreviewItemRecord.preview_id == preview_id).order_by(job_store.GlossaryClassificationPreviewItemRecord.row_number)).all())
+        if any(item.status == ITEM_STATUS_PENDING for item in items):
+            raise ValueError("Classification preview still has pending items.")
         applied = 0
         for item in items:
             if item.status in {ITEM_STATUS_INVALID, ITEM_STATUS_DUPLICATE} or not item.source_term or not item.target_term:
                 continue
             validation_type = item.reviewed_validation_type or item.validation_type
             if validation_type not in glossary.VALIDATION_TYPES:
-                continue
+                raise ValueError(f"Invalid validation_type for preview item {item.item_id}.")
+            if item.strict_required and validation_type != glossary.VALIDATION_TYPE_STRICT_REQUIRED and item.reviewed_validation_type != validation_type:
+                raise ValueError(f"Explicit confirmation is required to downgrade {item.item_id}.")
+            before = _item_payload(item)
             entry_id = glossary.upsert_department_glossary_entry(library_id=preview.library_id, source_lang="zh", target_lang="en", source_term=item.source_term, target_term=item.target_term, validation_type=validation_type)
             source = glossary_classifier.CLASSIFICATION_SOURCE_MANUAL if item.reviewed_validation_type else item.classification_source or glossary_classifier.CLASSIFICATION_SOURCE_LEGACY
             status = glossary_classifier.CLASSIFICATION_STATUS_MANUAL if item.reviewed_validation_type else item.classification_status or glossary_classifier.CLASSIFICATION_STATUS_NOT_CLASSIFIED
             glossary.set_department_glossary_entry_classification(entry_id, library_id=preview.library_id, validation_type=validation_type, classification_source=source, classification_status=status, suggested_validation_type=item.suggested_validation_type, classification_reason=item.classification_reason, classifier_model=item.classifier_model)
+            glossary._record_glossary_audit_event(
+                session, action="classification_preview_apply",
+                target_type="classification_preview_item", target_id=item.id,
+                before=before,
+                after={**before, "applied_validation_type": validation_type, "entry_id": entry_id},
+                actor_work_id=owner_work_id,
+            )
             applied += 1
         preview.status, preview.updated_at = PREVIEW_STATUS_APPLIED, _now()
+        glossary._record_glossary_audit_event(
+            session, action="classification_preview_apply",
+            target_type="classification_preview", target_id=preview.library_id,
+            before={"preview_id": preview.preview_id, "status": PREVIEW_STATUS_COMPLETED},
+            after={"preview_id": preview.preview_id, "status": PREVIEW_STATUS_APPLIED, "applied": applied},
+            actor_work_id=owner_work_id,
+        )
         return applied
+
+
+def discard_preview(preview_id: str, owner_work_id: str, *, include_all: bool = False) -> None:
+    job_id = None
+    with job_store.session_scope() as session:
+        preview = _get_preview(session, preview_id, owner_work_id, include_all)
+        if preview.status == PREVIEW_STATUS_APPLIED:
+            raise ValueError("Classification preview is already applied.")
+        job_id = preview.job_id
+        session.execute(
+            delete(job_store.GlossaryClassificationPreviewItemRecord).where(
+                job_store.GlossaryClassificationPreviewItemRecord.preview_id == preview_id
+            )
+        )
+        session.delete(preview)
+    if job_id:
+        job_store.request_cancel(job_id)

@@ -196,7 +196,13 @@ class GlossaryClassificationJobHandler:
         preview_id = str(context.payload.get("preview_id") or "").strip()
         if not preview_id:
             raise RuntimeError("Missing glossary classification preview id.")
-        preview = glossary_classification_preview.get_preview(preview_id, "", include_all=True)
+        try:
+            preview = glossary_classification_preview.get_preview(preview_id, "", include_all=True)
+        except ValueError:
+            record = job_store.get_job(context.job_id)
+            if record is not None and (record.cancel_requested or record.status in {"cancelled", "cancel_requested"}):
+                return
+            raise
         library = glossary.resolve_selected_department_glossary(
             int(preview["library_id"]), require_active=False
         )
@@ -205,6 +211,23 @@ class GlossaryClassificationJobHandler:
             library_name=library.name,
             department_code=library.department_code,
         )
+        try:
+            latest = glossary_classification_preview.get_preview(preview_id, "", include_all=True)
+        except ValueError:
+            record = job_store.get_job(context.job_id)
+            if record is not None and (record.cancel_requested or record.status in {"cancelled", "cancel_requested"}):
+                job_store.update_job(context.job_id, status="cancelled", stage="discarded", progress=1.0, completed_at=job_store.utcnow())
+                return
+            raise
+        if latest["status"] == glossary_classification_preview.PREVIEW_STATUS_DISCARDED:
+            job_store.update_job(
+                context.job_id,
+                status="cancelled",
+                stage="discarded",
+                progress=1.0,
+                completed_at=job_store.utcnow(),
+            )
+            return
         job_store.update_job(
             context.job_id,
             status="completed",
