@@ -636,6 +636,9 @@ def test_department_glossary_schema_migration_and_sql_init_stay_aligned(monkeypa
     assert "IX_department_glossary_entries_term" in init_sql
     assert "validation_type varchar(30) NOT NULL" in init_sql
     assert "DF_department_glossary_entries_validation_type" in init_sql
+    assert "classification_source varchar(20) NOT NULL" in init_sql
+    assert "classification_status varchar(30) NOT NULL" in init_sql
+    assert "DF_department_glossary_entries_classification_source" in init_sql
     assert "IX_glossary_audit_events_target" in init_sql
     assert "UQ_department_glossary_entries_term_status" in init_sql
     assert "FK_department_glossary_entries_libraries" in init_sql
@@ -645,11 +648,16 @@ def test_department_glossary_schema_migration_and_sql_init_stay_aligned(monkeypa
     validation_type_migration = (
         ROOT / "migrations" / "versions" / "0007_add_department_glossary_validation_type.py"
     ).read_text(encoding="utf-8")
+    classification_migration = (
+        ROOT / "migrations" / "versions" / "0008_add_glossary_classification_metadata.py"
+    ).read_text(encoding="utf-8")
     assert "DepartmentGlossaryLibraryRecord.__table__" in migration
     assert "DepartmentGlossaryEntryRecord.__table__" in migration
     assert "GlossaryAuditEventRecord.__table__" in audit_migration
     assert "validation_type" in validation_type_migration
     assert "strict_required" in validation_type_migration
+    assert "classification_source" in classification_migration
+    assert "classification_status" in classification_migration
     assert "table.create" in migration
     assert "index.create" in migration
     assert "index.create" in audit_migration

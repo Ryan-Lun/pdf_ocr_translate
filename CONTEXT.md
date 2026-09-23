@@ -48,6 +48,22 @@ _Avoid_: Synonym, free rewrite, glossary override
 The approved validation policy assigned to a Department Glossary entry, deciding whether that entry is enforced as strict terminology, checked as lexical terminology, or shown only as reference terminology. It is part of glossary governance, not a model-generated runtime guess.
 _Avoid_: AI classification, prompt hint, glossary priority
 
+**Glossary Classification**:
+The controlled pre-approval process that assigns a non-strict validation recommendation to a Department Glossary entry. A human may mark an entry as Strict Required; otherwise, the Cloud Glossary Classifier may recommend only Lexical Required or Reference-Only. Classification is separate from runtime glossary validation.
+_Avoid_: Runtime guess, automatic strict classification, translation-time decision
+
+**Cloud Glossary Classifier**:
+The explicitly approved Azure OpenAI deployment used to classify non-strict Department Glossary entries. It must not fall back to a Local Translation Provider or another provider when unavailable.
+_Avoid_: Translation provider fallback, autonomous glossary administrator
+
+**Glossary Classification Fallback**:
+The safe result applied when the Cloud Glossary Classifier cannot return a valid classification: Lexical Required, recorded with a failed classification status. It does not block an import.
+_Avoid_: Reference-only fallback, strict fallback, silent success
+
+**Glossary Classification Preview**:
+A temporary, library-scoped SQL record of a pending glossary import and its confirmed classification results. It expires after 24 hours and is the only source allowed when applying that preview; applying it must not classify the entries again.
+_Avoid_: Client-side draft, reclassification at apply time, permanent glossary entry
+
 **Strict Required Glossary Term**:
 A Required Glossary Term whose approved target-language term must be present under the existing hard validation behavior. It is used for official titles, organization names, product families, and other terms where omission should remain a blocking glossary failure.
 _Avoid_: Soft term, lexical hint, reference term

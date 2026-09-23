@@ -134,6 +134,11 @@
                   <span>英文詞彙</span>
                   <input id="detailEn" type="text" placeholder="例如：Batch No."{% if not glossary_can_write %} disabled aria-disabled="true"{% endif %} />
                 </label>
+                <label class="checkbox-row">
+                  <input id="detailStrictRequired" type="checkbox"{% if not glossary_can_write %} disabled aria-disabled="true"{% endif %} />
+                  <span>必須固定使用此譯詞</span>
+                </label>
+                <div id="detailClassification" class="hint" aria-live="polite"></div>
               </div>
               <div class="button-row glossary-panel-actions">
                 <button id="saveGlossaryBtn" class="primary" type="button" data-write-control{% if not glossary_can_write %} hidden disabled aria-disabled="true"{% endif %}>儲存</button>

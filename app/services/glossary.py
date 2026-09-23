@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from html import escape as _html_escape, unescape as _html_unescape
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import TypeAlias
@@ -63,6 +64,17 @@ VALIDATION_TYPES = frozenset(
         VALIDATION_TYPE_REFERENCE_ONLY,
     }
 )
+CLASSIFICATION_SOURCE_MANUAL = "manual"
+CLASSIFICATION_SOURCE_AI = "ai"
+CLASSIFICATION_SOURCE_FALLBACK = "fallback"
+CLASSIFICATION_SOURCE_LEGACY = "legacy"
+CLASSIFICATION_SOURCES = frozenset({CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_AI, CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_LEGACY})
+CLASSIFICATION_STATUS_MANUAL = "manual"
+CLASSIFICATION_STATUS_SUCCEEDED = "succeeded"
+CLASSIFICATION_STATUS_FAILED = "failed"
+CLASSIFICATION_STATUS_NOT_CLASSIFIED = "not_classified"
+CLASSIFICATION_STATUSES = frozenset({CLASSIFICATION_STATUS_MANUAL, CLASSIFICATION_STATUS_SUCCEEDED, CLASSIFICATION_STATUS_FAILED, CLASSIFICATION_STATUS_NOT_CLASSIFIED})
+MAX_CLASSIFICATION_REASON_LENGTH = 240
 DEFAULT_DEPARTMENT_GLOSSARY_CODE = "regulatory-document-control"
 DEFAULT_DEPARTMENT_GLOSSARY_NAME = "法規文管部"
 
@@ -122,6 +134,12 @@ class DepartmentGlossaryEntry:
     status: str
     validation_type: str = VALIDATION_TYPE_STRICT_REQUIRED
     priority: int = 0
+    classification_source: str = CLASSIFICATION_SOURCE_LEGACY
+    classification_status: str = CLASSIFICATION_STATUS_NOT_CLASSIFIED
+    suggested_validation_type: str | None = None
+    classification_reason: str | None = None
+    classifier_model: str | None = None
+    classified_at: datetime | None = None
     notes: str | None = None
     created_by_work_id: str | None = None
     updated_by_work_id: str | None = None
@@ -373,6 +391,24 @@ def _clean_department_glossary_validation_type(value: str | None) -> str:
     return validation_type
 
 
+
+def _clean_classification_source(value: str | None) -> str:
+    source = str(value or CLASSIFICATION_SOURCE_LEGACY).strip().lower()
+    if source not in CLASSIFICATION_SOURCES:
+        raise ValueError(f"Unsupported glossary classification_source: {value}")
+    return source
+
+
+def _clean_classification_status(value: str | None) -> str:
+    status = str(value or CLASSIFICATION_STATUS_NOT_CLASSIFIED).strip().lower()
+    if status not in CLASSIFICATION_STATUSES:
+        raise ValueError(f"Unsupported glossary classification_status: {value}")
+    return status
+
+
+def _clean_classification_reason(value: str | None) -> str | None:
+    cleaned = " ".join(str(value or "").split())
+    return cleaned[:MAX_CLASSIFICATION_REASON_LENGTH] or None
 def _library_from_record(record: job_store.DepartmentGlossaryLibraryRecord) -> DepartmentGlossaryLibrary:
     return DepartmentGlossaryLibrary(
         library_id=int(record.id),
@@ -396,6 +432,12 @@ def _entry_from_record(record: job_store.DepartmentGlossaryEntryRecord) -> Depar
         validation_type=_clean_department_glossary_validation_type(
             getattr(record, "validation_type", None)
         ),
+        classification_source=_clean_classification_source(getattr(record, "classification_source", None)),
+        classification_status=_clean_classification_status(getattr(record, "classification_status", None)),
+        suggested_validation_type=getattr(record, "suggested_validation_type", None),
+        classification_reason=getattr(record, "classification_reason", None),
+        classifier_model=getattr(record, "classifier_model", None),
+        classified_at=getattr(record, "classified_at", None),
         priority=int(record.priority or 0),
         notes=record.notes,
         created_by_work_id=record.created_by_work_id,
@@ -452,6 +494,12 @@ def _entry_audit_payload(record: job_store.DepartmentGlossaryEntryRecord | Depar
             "target_term": record.target_term,
             "status": record.status,
             "validation_type": record.validation_type,
+            "classification_source": record.classification_source,
+            "classification_status": record.classification_status,
+            "suggested_validation_type": record.suggested_validation_type,
+            "classification_reason": record.classification_reason,
+            "classifier_model": record.classifier_model,
+            "classified_at": record.classified_at.isoformat() if record.classified_at else None,
             "priority": record.priority,
             "notes": record.notes,
             "created_by_work_id": record.created_by_work_id,
@@ -468,6 +516,12 @@ def _entry_audit_payload(record: job_store.DepartmentGlossaryEntryRecord | Depar
         "validation_type": _clean_department_glossary_validation_type(
             getattr(record, "validation_type", None)
         ),
+        "classification_source": _clean_classification_source(getattr(record, "classification_source", None)),
+        "classification_status": _clean_classification_status(getattr(record, "classification_status", None)),
+        "suggested_validation_type": getattr(record, "suggested_validation_type", None),
+        "classification_reason": getattr(record, "classification_reason", None),
+        "classifier_model": getattr(record, "classifier_model", None),
+        "classified_at": getattr(record, "classified_at", None).isoformat() if getattr(record, "classified_at", None) else None,
         "priority": int(record.priority or 0),
         "notes": record.notes,
         "created_by_work_id": record.created_by_work_id,
@@ -1100,6 +1154,55 @@ def update_department_glossary_entry(
         return _entry_from_record(record)
 
 
+def set_department_glossary_entry_classification(
+    entry_id: int,
+    *,
+    library_id: int,
+    validation_type: str,
+    classification_source: str,
+    classification_status: str,
+    suggested_validation_type: str | None = None,
+    classification_reason: str | None = None,
+    classifier_model: str | None = None,
+    updated_by_work_id: str | None = None,
+) -> DepartmentGlossaryEntry:
+    cleaned_validation_type = _clean_department_glossary_validation_type(validation_type)
+    cleaned_source = _clean_classification_source(classification_source)
+    cleaned_status = _clean_classification_status(classification_status)
+    cleaned_suggested_type = (
+        _clean_department_glossary_validation_type(suggested_validation_type)
+        if suggested_validation_type is not None
+        else None
+    )
+    with job_store.session_scope() as session:
+        record = session.get(job_store.DepartmentGlossaryEntryRecord, int(entry_id))
+        if record is None or int(record.library_id) != int(library_id):
+            raise ValueError("Department Glossary entry not found.")
+        before = _entry_audit_payload(record)
+        now = job_store.utcnow()
+        record.validation_type = cleaned_validation_type
+        record.classification_source = cleaned_source
+        record.classification_status = cleaned_status
+        record.suggested_validation_type = cleaned_suggested_type
+        record.classification_reason = _clean_classification_reason(classification_reason)
+        record.classifier_model = str(classifier_model or "").strip() or None
+        record.classified_at = now
+        record.updated_by_work_id = str(updated_by_work_id or "").strip() or record.updated_by_work_id
+        record.updated_at = now
+        session.flush()
+        _record_glossary_audit_event(
+            session,
+            action="classification",
+            target_type="entry",
+            target_id=int(record.id),
+            before=before,
+            after=_entry_audit_payload(record),
+            actor_work_id=updated_by_work_id,
+            created_at=now,
+        )
+        return _entry_from_record(record)
+
+
 def disable_department_glossary_entry(
     entry_id: int,
     *,
@@ -1290,6 +1393,12 @@ def _department_entry_to_payload(entry: DepartmentGlossaryEntry) -> dict[str, st
         "library_id": entry.library_id,
         "cn": entry.source_term,
         "en": entry.target_term,
+        "classification_source": entry.classification_source,
+        "classification_status": entry.classification_status,
+        "suggested_validation_type": entry.suggested_validation_type,
+        "classification_reason": entry.classification_reason,
+        "classifier_model": entry.classifier_model,
+        "classified_at": entry.classified_at.isoformat() if entry.classified_at else None,
         "source_lang": entry.source_lang,
         "target_lang": entry.target_lang,
         "status": entry.status,

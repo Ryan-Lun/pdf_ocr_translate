@@ -252,6 +252,12 @@ class DepartmentGlossaryEntryRecord(Base):
         server_default="strict_required",
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    classification_source: Mapped[str] = mapped_column(String(20), nullable=False, default="legacy", server_default="legacy")
+    classification_status: Mapped[str] = mapped_column(String(30), nullable=False, default="not_classified", server_default="not_classified")
+    suggested_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    classification_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    classifier_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_work_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -404,6 +410,22 @@ def _ensure_compatible_columns() -> None:
                         "ADD validation_type VARCHAR(30) NOT NULL DEFAULT ('strict_required');"
                     )
                 )
+            compatibility_columns = (
+                ("classification_source", "VARCHAR(20) NOT NULL DEFAULT ('legacy')"),
+                ("classification_status", "VARCHAR(30) NOT NULL DEFAULT ('not_classified')"),
+                ("suggested_validation_type", "VARCHAR(30) NULL"),
+                ("classification_reason", "NVARCHAR(240) NULL"),
+                ("classifier_model", "NVARCHAR(200) NULL"),
+                ("classified_at", "DATETIMEOFFSET NULL"),
+            )
+            for column_name, definition in compatibility_columns:
+                if glossary_columns and column_name not in glossary_columns:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE {qualified_table_name('department_glossary_entries', _engine)} "
+                            f"ADD {column_name} {definition};"
+                        )
+                    )
 
 
 def _assert_required_tables() -> None:

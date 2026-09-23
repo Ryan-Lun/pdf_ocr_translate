@@ -33,6 +33,8 @@ const detailBadgeEl = document.getElementById("detailBadge");
 const detailMetaEl = document.getElementById("detailMeta");
 const detailCnEl = document.getElementById("detailCn");
 const detailEnEl = document.getElementById("detailEn");
+const detailStrictRequiredEl = document.getElementById("detailStrictRequired");
+const detailClassificationEl = document.getElementById("detailClassification");
 const saveGlossaryBtn = document.getElementById("saveGlossaryBtn");
 const deleteGlossaryBtn = document.getElementById("deleteGlossaryBtn");
 const overrideGlossaryBtn = document.getElementById("overrideGlossaryBtn");
@@ -186,15 +188,34 @@ function getSelectedEntry() {
 function hasPendingGlossaryChanges() {
   const currentCn = normalizeText(detailCnEl?.value);
   const currentEn = normalizeText(detailEnEl?.value);
+  const strictRequired = Boolean(detailStrictRequiredEl?.checked);
   const entry = getSelectedEntry();
 
   if (glossaryState.mode === "new") {
-    return Boolean(currentCn || currentEn);
+    return Boolean(currentCn || currentEn || strictRequired);
   }
   if (!entry || entry.status === "disabled") {
     return false;
   }
-  return currentCn !== normalizeText(entry.cn) || currentEn !== normalizeText(entry.en);
+  return currentCn !== normalizeText(entry.cn)
+    || currentEn !== normalizeText(entry.en)
+    || strictRequired !== (entry.validation_type === "strict_required");
+}
+
+
+function renderClassification(entry) {
+  if (!detailClassificationEl) return;
+  if (!entry || !entry.classification_status || entry.classification_status === "not_classified") {
+    detailClassificationEl.textContent = "尚未完成分類";
+    return;
+  }
+  if (entry.classification_status === "manual") {
+    detailClassificationEl.textContent = "分類：固定使用（人工指定）";
+    return;
+  }
+  const source = entry.classification_source === "ai" ? "AI 建議" : "安全回退";
+  const reason = normalizeText(entry.classification_reason);
+  detailClassificationEl.textContent = reason ? `分類：${entry.validation_type}（${source}）：${reason}` : `分類：${entry.validation_type}（${source}）`;
 }
 
 
@@ -225,6 +246,13 @@ function rebuildEffectiveGlossary() {
     system_en: normalizeText(item.en),
     user_en: null,
     status: item.status || "active",
+    validation_type: item.validation_type || "strict_required",
+    classification_source: item.classification_source || "legacy",
+    classification_status: item.classification_status || "not_classified",
+    suggested_validation_type: item.suggested_validation_type || null,
+    classification_reason: item.classification_reason || null,
+    classifier_model: item.classifier_model || null,
+    classified_at: item.classified_at || null,
   })).filter((item) => item.cn && item.en);
 }
 
@@ -705,6 +733,9 @@ function renderDetailPanel() {
     detailEnEl.value = "";
     detailCnEl.disabled = !glossaryCanWrite;
     detailEnEl.disabled = !glossaryCanWrite;
+    detailStrictRequiredEl.checked = false;
+    detailStrictRequiredEl.disabled = !glossaryCanWrite;
+    renderClassification(null);
     setWriteControlState(saveGlossaryBtn, { hidden: false });
     setWriteControlState(deleteGlossaryBtn, { hidden: true, disabled: true });
     overrideGlossaryBtn.hidden = true;
@@ -722,6 +753,9 @@ function renderDetailPanel() {
     detailEnEl.value = "";
     detailCnEl.disabled = !glossaryCanWrite;
     detailEnEl.disabled = !glossaryCanWrite;
+    detailStrictRequiredEl.checked = false;
+    detailStrictRequiredEl.disabled = !glossaryCanWrite;
+    renderClassification(null);
     setWriteControlState(saveGlossaryBtn, { hidden: false });
     setWriteControlState(deleteGlossaryBtn, { hidden: true, disabled: true });
     overrideGlossaryBtn.hidden = true;
@@ -735,6 +769,9 @@ function renderDetailPanel() {
   detailEnEl.value = entry.en;
   detailCnEl.disabled = isInactive || !glossaryCanWrite;
   detailEnEl.disabled = isInactive || !glossaryCanWrite;
+  detailStrictRequiredEl.checked = entry.validation_type === "strict_required";
+  detailStrictRequiredEl.disabled = isInactive || !glossaryCanWrite;
+  renderClassification(entry);
   detailBadgeEl.textContent = isInactive ? "inactive" : "active";
   detailBadgeEl.className = `job-badge ${isInactive ? "" : "job-badge--form"}`;
   detailMetaEl.textContent = isInactive
@@ -748,7 +785,7 @@ function renderDetailPanel() {
 }
 
 
-async function upsertSelectedGlossaryEntry(cn, en, entryId = null) {
+async function upsertSelectedGlossaryEntry(cn, en, strictRequired, entryId = null) {
   const baseUrl = selectedLibraryEntryBaseUrl();
   if (!baseUrl) {
     throw new Error("請先選擇部門詞彙庫");
@@ -757,7 +794,7 @@ async function upsertSelectedGlossaryEntry(cn, en, entryId = null) {
   const res = await fetch(url, {
     method: entryId ? "PATCH" : "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ cn, en }),
+    body: JSON.stringify({ cn, en, strict_required: strictRequired }),
   });
   const payload = await res.json().catch(() => ({}));
   if (!res.ok || payload.ok === false) {
@@ -775,6 +812,13 @@ function applyGlossaryPayload(payload) {
         cn: entry.cn,
         en: entry.en,
         status: entry.status || "active",
+        validation_type: entry.validation_type || "strict_required",
+        classification_source: entry.classification_source || "legacy",
+        classification_status: entry.classification_status || "not_classified",
+        suggested_validation_type: entry.suggested_validation_type || null,
+        classification_reason: entry.classification_reason || null,
+        classifier_model: entry.classifier_model || null,
+        classified_at: entry.classified_at || null,
       }))
     : Array.isArray(payload.system_glossary)
       ? payload.system_glossary
@@ -843,6 +887,7 @@ async function saveCurrentGlossary() {
   if (!requireGlossaryWrite()) return;
   const cn = normalizeText(detailCnEl?.value);
   const en = normalizeText(detailEnEl?.value);
+  const strictRequired = Boolean(detailStrictRequiredEl?.checked);
   if (!cn || !en) {
     setGlossaryStatus("請輸入完整的中文與英文詞彙", true);
     return;
@@ -856,7 +901,7 @@ async function saveCurrentGlossary() {
   try {
     const selectedEntry = getSelectedEntry();
     const entryId = glossaryState.mode === "edit" ? (selectedEntry?.entry_id || selectedEntry?.id || null) : null;
-    const entry = await upsertSelectedGlossaryEntry(cn, en, entryId);
+    const entry = await upsertSelectedGlossaryEntry(cn, en, strictRequired, entryId);
     glossaryState.selectedEntryId = entry?.id || glossaryState.selectedEntryId;
     glossaryState.selectedCn = cn;
     glossaryState.mode = "edit";
@@ -1044,6 +1089,7 @@ previewSystemGlossaryBtn?.addEventListener("click", previewSystemGlossaryImport)
 applySystemGlossaryBtn?.addEventListener("click", applySystemGlossaryImport);
 detailCnEl?.addEventListener("input", syncGlossaryActionState);
 detailEnEl?.addEventListener("input", syncGlossaryActionState);
+detailStrictRequiredEl?.addEventListener("change", syncGlossaryActionState);
 glossaryTabEls.forEach((tab) => {
   tab.addEventListener("click", () => activateGlossaryTab(tab.dataset.glossaryTab));
 });

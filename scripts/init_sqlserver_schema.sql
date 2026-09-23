@@ -191,6 +191,12 @@ BEGIN
         source_term nvarchar(500) NOT NULL,
         target_term nvarchar(max) NOT NULL,
         validation_type varchar(30) NOT NULL CONSTRAINT DF_department_glossary_entries_validation_type DEFAULT ('strict_required'),
+        classification_source varchar(20) NOT NULL CONSTRAINT DF_department_glossary_entries_classification_source DEFAULT ('legacy'),
+        classification_status varchar(30) NOT NULL CONSTRAINT DF_department_glossary_entries_classification_status DEFAULT ('not_classified'),
+        suggested_validation_type varchar(30) NULL,
+        classification_reason nvarchar(240) NULL,
+        classifier_model nvarchar(200) NULL,
+        classified_at datetimeoffset NULL,
         status varchar(20) NOT NULL,
         priority int NOT NULL,
         notes nvarchar(max) NULL,
@@ -343,6 +349,30 @@ GO
 
 IF COL_LENGTH(N'translation.department_glossary_entries', N'validation_type') IS NULL
     ALTER TABLE translation.department_glossary_entries ADD validation_type varchar(30) NOT NULL CONSTRAINT DF_department_glossary_entries_validation_type DEFAULT ('strict_required');
+GO
+
+IF COL_LENGTH(N'translation.department_glossary_entries', N'classification_source') IS NULL
+    ALTER TABLE translation.department_glossary_entries ADD classification_source varchar(20) NOT NULL CONSTRAINT DF_department_glossary_entries_classification_source DEFAULT ('legacy');
+GO
+
+IF COL_LENGTH(N'translation.department_glossary_entries', N'classification_status') IS NULL
+    ALTER TABLE translation.department_glossary_entries ADD classification_status varchar(30) NOT NULL CONSTRAINT DF_department_glossary_entries_classification_status DEFAULT ('not_classified');
+GO
+
+IF COL_LENGTH(N'translation.department_glossary_entries', N'suggested_validation_type') IS NULL
+    ALTER TABLE translation.department_glossary_entries ADD suggested_validation_type varchar(30) NULL;
+GO
+
+IF COL_LENGTH(N'translation.department_glossary_entries', N'classification_reason') IS NULL
+    ALTER TABLE translation.department_glossary_entries ADD classification_reason nvarchar(240) NULL;
+GO
+
+IF COL_LENGTH(N'translation.department_glossary_entries', N'classifier_model') IS NULL
+    ALTER TABLE translation.department_glossary_entries ADD classifier_model nvarchar(200) NULL;
+GO
+
+IF COL_LENGTH(N'translation.department_glossary_entries', N'classified_at') IS NULL
+    ALTER TABLE translation.department_glossary_entries ADD classified_at datetimeoffset NULL;
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_department_glossary_entries_library_id' AND object_id = OBJECT_ID(N'translation.department_glossary_entries'))

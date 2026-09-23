@@ -23,6 +23,8 @@ from .shared import (
     url_for,
 )
 
+from ...services import glossary_classifier
+
 
 def _require_glossary_admin_for_write() -> object | None:
     if current_app.config.get("AUTH_ENABLED", False) and not authz_service.user_is_admin(current_user):
@@ -32,6 +34,48 @@ def _require_glossary_admin_for_write() -> object | None:
 
 def _parse_bool_param(value: object) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _classify_glossary_entry(
+    *,
+    strict_required: bool,
+    source_term: str,
+    target_term: str,
+    library_name: str,
+    department_code: str,
+) -> dict[str, object]:
+    if strict_required:
+        return {
+            "validation_type": glossary.VALIDATION_TYPE_STRICT_REQUIRED,
+            "classification_source": glossary.CLASSIFICATION_SOURCE_MANUAL,
+            "classification_status": glossary.CLASSIFICATION_STATUS_MANUAL,
+        }
+    return glossary_classifier.classify_single_entry(
+        source_term=source_term,
+        target_term=target_term,
+        source_lang="zh",
+        target_lang="en",
+        library_name=library_name,
+        department_code=department_code,
+    )
+
+
+def _apply_glossary_entry_classification(
+    entry_id: int,
+    *,
+    library_id: int,
+    classification: dict[str, object],
+):
+    return glossary.set_department_glossary_entry_classification(
+        entry_id,
+        library_id=library_id,
+        validation_type=str(classification["validation_type"]),
+        classification_source=str(classification["classification_source"]),
+        classification_status=str(classification["classification_status"]),
+        suggested_validation_type=classification.get("suggested_validation_type"),
+        classification_reason=classification.get("classification_reason"),
+        classifier_model=classification.get("classifier_model"),
+    )
 
 
 def _request_library_id() -> int | None:
@@ -210,6 +254,7 @@ def glossary_library_entries_upsert(library_id: int):
     en = str(payload.get("en") or payload.get("target_term") or "").strip()
     if not cn or not en:
         return jsonify({"ok": False, "error": "請輸入完整的中文與英文詞彙"}), 400
+    strict_required = _parse_bool_param(payload.get("strict_required")) if "strict_required" in payload else None
     try:
         selected = glossary.resolve_selected_department_glossary(
             library_id,
@@ -225,11 +270,21 @@ def glossary_library_entries_upsert(library_id: int):
             if "validation_type" in payload
             else None,
         )
-        entries = glossary.list_department_glossary_entries(
-            selected.library_id,
-            active_only=False,
-        )
+        entries = glossary.list_department_glossary_entries(selected.library_id, active_only=False)
         entry = next((item for item in entries if item.entry_id == entry_id), None)
+        if entry is not None and strict_required is not None:
+            classification = _classify_glossary_entry(
+                strict_required=strict_required,
+                source_term=cn,
+                target_term=en,
+                library_name=selected.name,
+                department_code=selected.department_code,
+            )
+            entry = _apply_glossary_entry_classification(
+                entry.entry_id,
+                library_id=selected.library_id,
+                classification=classification,
+            )
         response_payload = glossary.build_glossary_management_payload(library_id=selected.library_id)
     except glossary.DepartmentGlossarySelectionError as exc:
         return _glossary_selection_error_response(exc)
@@ -259,11 +314,16 @@ def glossary_library_entries_update(library_id: int, entry_id: int):
     en = str(payload.get("en") or payload.get("target_term") or "").strip()
     if not cn or not en:
         return jsonify({"ok": False, "error": "請輸入完整的中文與英文詞彙"}), 400
+    strict_required = _parse_bool_param(payload.get("strict_required")) if "strict_required" in payload else None
     try:
         selected = glossary.resolve_selected_department_glossary(
             library_id,
             require_active=False,
         )
+        entries = glossary.list_department_glossary_entries(selected.library_id, active_only=False)
+        previous_entry = next((item for item in entries if item.entry_id == entry_id), None)
+        if previous_entry is None:
+            return jsonify({"ok": False, "error": "詞彙不存在"}), 404
         entry = glossary.update_department_glossary_entry(
             entry_id,
             library_id=selected.library_id,
@@ -273,6 +333,23 @@ def glossary_library_entries_update(library_id: int, entry_id: int):
             if "validation_type" in payload
             else None,
         )
+        source_or_target_changed = (
+            previous_entry.source_term != entry.source_term
+            or previous_entry.target_term != entry.target_term
+        )
+        if strict_required is not None or source_or_target_changed:
+            classification = _classify_glossary_entry(
+                strict_required=bool(strict_required),
+                source_term=entry.source_term,
+                target_term=entry.target_term,
+                library_name=selected.name,
+                department_code=selected.department_code,
+            )
+            entry = _apply_glossary_entry_classification(
+                entry.entry_id,
+                library_id=selected.library_id,
+                classification=classification,
+            )
         response_payload = glossary.build_glossary_management_payload(library_id=selected.library_id)
     except glossary.DepartmentGlossarySelectionError as exc:
         return _glossary_selection_error_response(exc)

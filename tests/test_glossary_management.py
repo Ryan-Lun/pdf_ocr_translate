@@ -450,6 +450,7 @@ def test_glossary_write_paths_allow_admin_when_auth_enabled(client, monkeypatch)
         f"/api/glossary/libraries/{library_id}/entries",
         json={"cn": "尺寸", "en": "Dimension"},
     )
+    assert entry_create_resp.status_code == 200, entry_create_resp.get_json()
     entry_id = entry_create_resp.get_json()["entry"]["id"]
     entry_update_resp = client.patch(
         f"/api/glossary/libraries/{library_id}/entries/{entry_id}",
@@ -777,9 +778,20 @@ def test_selected_department_library_entry_upsert_and_disable_are_scoped(client)
     ]
 
 
-def test_selected_department_library_entry_update_can_rename_source_term_without_leaving_old_active_entry(client):
+def test_selected_department_library_entry_update_can_rename_source_term_without_leaving_old_active_entry(client, monkeypatch):
     _clear_department_glossary()
     library = glossary.create_department_glossary_library(name="品保部", department_code="QA")
+    monkeypatch.setattr(
+        "app.blueprints.api.glossary_routes.glossary_classifier.classify_single_entry",
+        lambda **_kwargs: {
+            "validation_type": glossary.VALIDATION_TYPE_LEXICAL_REQUIRED,
+            "classification_source": glossary.CLASSIFICATION_SOURCE_AI,
+            "classification_status": glossary.CLASSIFICATION_STATUS_SUCCEEDED,
+            "suggested_validation_type": glossary.VALIDATION_TYPE_LEXICAL_REQUIRED,
+            "classification_reason": "專業詞彙。",
+            "classifier_model": "batch-o3-mini",
+        },
+    )
     entry_id = glossary.upsert_department_glossary_entry(
         library_id=library.library_id,
         source_lang="zh",
@@ -798,20 +810,82 @@ def test_selected_department_library_entry_update_can_rename_source_term_without
     )
 
     assert resp.status_code == 200
-    assert resp.get_json()["entry"] == {
-        "id": entry_id,
-        "library_id": library.library_id,
-        "cn": "產品外觀",
-        "en": "Product Appearance",
-        "source_lang": "zh",
-        "target_lang": "en",
-        "status": "active",
-        "validation_type": glossary.VALIDATION_TYPE_LEXICAL_REQUIRED,
-        "priority": 0,
-        "notes": None,
-    }
+    entry = resp.get_json()["entry"]
+    assert entry["id"] == entry_id
+    assert entry["library_id"] == library.library_id
+    assert entry["cn"] == "產品外觀"
+    assert entry["en"] == "Product Appearance"
+    assert entry["validation_type"] == glossary.VALIDATION_TYPE_LEXICAL_REQUIRED
+    assert entry["classification_source"] == glossary.CLASSIFICATION_SOURCE_AI
+    assert entry["classification_status"] == glossary.CLASSIFICATION_STATUS_SUCCEEDED
+    assert entry["classification_reason"] == "專業詞彙。"
+    assert entry["classified_at"] is not None
     assert glossary.load_department_glossary_pairs(library.library_id) == [("產品外觀", "Product Appearance")]
 
+
+def test_single_glossary_entry_strict_marker_bypasses_classifier(client, monkeypatch):
+    _clear_department_glossary()
+    library = glossary.create_department_glossary_library(name="品保部", department_code="QA")
+
+    def classifier_must_not_run(**_kwargs):
+        raise AssertionError("strict glossary entry must not call the classifier")
+
+    monkeypatch.setattr(
+        "app.blueprints.api.glossary_routes.glossary_classifier.classify_single_entry",
+        classifier_must_not_run,
+    )
+
+    response = client.post(
+        f"/api/glossary/libraries/{library.library_id}/entries",
+        json={"cn": "文件編號", "en": "Document No.", "strict_required": True},
+    )
+
+    assert response.status_code == 200
+    entry = response.get_json()["entry"]
+    assert entry["validation_type"] == glossary.VALIDATION_TYPE_STRICT_REQUIRED
+    assert entry["classification_source"] == "manual"
+    assert entry["classification_status"] == "manual"
+
+
+def test_single_glossary_entry_uses_ai_classification_when_not_strict(client, monkeypatch):
+    _clear_department_glossary()
+    library = glossary.create_department_glossary_library(name="品保部", department_code="QA")
+    classifier_calls = []
+
+    def classify(**kwargs):
+        classifier_calls.append(kwargs)
+        return {
+            "validation_type": glossary.VALIDATION_TYPE_REFERENCE_ONLY,
+            "classification_source": glossary.CLASSIFICATION_SOURCE_AI,
+            "classification_status": glossary.CLASSIFICATION_STATUS_SUCCEEDED,
+            "suggested_validation_type": glossary.VALIDATION_TYPE_REFERENCE_ONLY,
+            "classification_reason": "一般寫作偏好用字。",
+            "classifier_model": "batch-o3-mini",
+        }
+
+    monkeypatch.setattr(
+        "app.blueprints.api.glossary_routes.glossary_classifier.classify_single_entry",
+        classify,
+    )
+    response = client.post(
+        f"/api/glossary/libraries/{library.library_id}/entries",
+        json={"cn": "作業", "en": "Operation", "strict_required": False},
+    )
+
+    assert response.status_code == 200
+    assert classifier_calls == [{
+        "source_term": "作業",
+        "target_term": "Operation",
+        "source_lang": "zh",
+        "target_lang": "en",
+        "library_name": "品保部",
+        "department_code": "QA",
+    }]
+    entry = response.get_json()["entry"]
+    assert entry["validation_type"] == glossary.VALIDATION_TYPE_REFERENCE_ONLY
+    assert entry["classification_source"] == glossary.CLASSIFICATION_SOURCE_AI
+    assert entry["classification_status"] == glossary.CLASSIFICATION_STATUS_SUCCEEDED
+    assert entry["classification_reason"] == "一般寫作偏好用字。"
 
 def test_selected_department_library_entry_hard_delete_route_is_not_exposed(client):
     _clear_department_glossary()
