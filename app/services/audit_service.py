@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -12,7 +11,9 @@ from flask import current_app, has_app_context, has_request_context, request
 from flask_login import current_user
 from sqlalchemy import func, or_, select
 
-from . import alerts, job_store, state
+from . import alerts, diagnostics, job_store, state
+
+logger = logging.getLogger(__name__)
 
 _SYSTEM_ERROR_LEVEL_ORDER = {
     "DEBUG": 10,
@@ -92,20 +93,24 @@ def record_system_error(
     if not should_persist_system_error(normalized_level):
         return False
 
-    payload = dict(detail or {})
-    error_type = ""
-    if exc is not None:
-        error_type = exc.__class__.__name__
-        payload.setdefault("exception_message", str(exc))
-        payload.setdefault(
-            "traceback",
-            "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip(),
-        )
-
     cleaned_component = _clean_text(component) or "unknown"
-    cleaned_message = (_clean_text(message) or "System error")[:500]
     cleaned_job_id = _clean_job_id(job_id)
-    request_path = _request_path()
+    try:
+        payload = diagnostics.build_safe_diagnostic_summary(
+            component=cleaned_component,
+            detail=detail,
+            exc=exc,
+            job_id=cleaned_job_id,
+        )
+    except Exception:
+        payload = diagnostics.minimum_safe_diagnostic_summary(
+            component=cleaned_component,
+            job_id=cleaned_job_id,
+        )
+    error_type = str(payload.get("error_type") or "")
+    cleaned_message = diagnostics.sanitize_message(message) or "System error"
+    logger.error("system_error %s", diagnostics.format_logfmt(payload))
+    request_path = _request_path(include_query=False)
     remote_addr = _remote_addr()
 
     record = job_store.SystemErrorLogRecord(
@@ -412,9 +417,11 @@ def _clean_job_id(value: str | None) -> str | None:
     return cleaned or None
 
 
-def _request_path() -> str | None:
+def _request_path(*, include_query: bool = True) -> str | None:
     if not has_request_context():
         return None
+    if not include_query:
+        return request.path
     query = request.query_string.decode("utf-8", errors="ignore")
     return f"{request.path}?{query}" if query else request.path
 

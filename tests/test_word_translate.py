@@ -5067,7 +5067,7 @@ def test_local_word_failure_is_fail_closed_and_records_safe_system_error(
     assert len(rows) == 1
     detail = json.loads(rows[0].detail_json)
     assert detail == {
-        "provider": "local",
+        "translation_provider": "local",
         "model": "quality-local-model",
         "failure_kind": "timeout",
         "job_id": job_id,
@@ -5075,7 +5075,7 @@ def test_local_word_failure_is_fail_closed_and_records_safe_system_error(
     }
     assert len(alert_calls) == 1
     alert_payload = alert_calls[0]["json"]
-    assert alert_payload["provider"] == "local"
+    assert alert_payload["translation_provider"] == "local"
     assert alert_payload["model"] == "quality-local-model"
     assert alert_payload["failure_kind"] == "timeout"
     assert alert_payload["component"] == "word_translate.local"

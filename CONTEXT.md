@@ -12,6 +12,10 @@ _Avoid_: Notification, Incident, Message
 A safe, human-readable description inside an Alert that helps administrators quickly understand the likely failure. It is distinct from raw traceback data or unfiltered exception details.
 _Avoid_: Raw exception, Traceback, Debug log
 
+**Safe Diagnostic Summary**:
+The allowlisted, structured diagnostic context shared by application logs, System Errors, and Alerts. It may include failure kind, error type, HTTP status, provider error code, request ID, provider, deployment or model, attempt, stage, component, and a sanitized short detail. It must never include credentials, full endpoint URLs, prompt or document content, raw provider responses, raw exception messages, or tracebacks.
+_Avoid_: Raw exception, Raw traceback, Provider response, Debug payload
+
 **System Error**:
 An operational error record for failures that need administrator visibility, including external-service retry exhaustion and background-process failures. System Errors are the eligibility boundary for Alerts.
 _Avoid_: Job failure, Debug error, User error

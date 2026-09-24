@@ -190,7 +190,7 @@ def test_batch_poll_failure_records_system_error_and_preserves_job_failure(
     assert len(alert_calls) == 1
     assert alert_calls[0]["json"]["external_service"] == "openai"
     assert alert_calls[0]["json"]["deployment"] == "batch-prod-deployment"
-    assert alert_calls[0]["json"]["failure_kind"] == "request_failed"
+    assert alert_calls[0]["json"]["failure_kind"] == "connection_failed"
 
 
 def test_realtime_translate_failure_records_system_error_and_preserves_job_failure(

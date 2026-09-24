@@ -125,8 +125,11 @@ def test_process_job_records_unknown_job_type_as_failed(app, tmp_path, monkeypat
         assert rows[0].component == "worker.job"
         assert rows[0].message == "Unsupported worker job type"
         assert rows[0].job_id == job_id
-        assert detail["job_type"] == "unknown_type"
-        assert detail["failure_kind"] == "unsupported_job_type"
+        assert detail == {
+            "component": "worker.job",
+            "failure_kind": "unknown",
+            "job_id": job_id,
+        }
     finally:
         _delete_job(job_id)
         _delete_system_errors()
@@ -549,16 +552,14 @@ def test_worker_loop_records_orphan_recovery_exception_and_continues(app, monkey
         assert rows[0].component == "worker.loop"
         assert rows[0].message == "Worker orphan recovery failure"
         assert rows[0].job_id is None
-        assert detail["exception_message"] == "Database connection failed: login timeout expired"
-        assert detail["worker_id"] == "worker-test"
-        assert detail["failure_kind"] == "orphan_recovery_failed"
+        assert detail == {
+            "component": "worker.loop",
+            "failure_kind": "timeout",
+            "error_type": "RuntimeError",
+        }
         assert len(alert_calls) == 1
-        assert alert_calls[0]["json"]["message"] == (
-            "Worker orphan recovery failure: Database connection failed: login timeout expired"
-        )
-        assert alert_calls[0]["json"]["alert_summary"] == (
-            "Database connection failed: login timeout expired"
-        )
+        assert alert_calls[0]["json"]["message"] == "Worker orphan recovery failure"
+        assert "alert_summary" not in alert_calls[0]["json"]
         assert recovery_calls["count"] == 2
     finally:
         _delete_system_errors()
@@ -589,8 +590,11 @@ def test_worker_loop_records_claim_exception_and_continues(app, monkeypatch):
         assert rows[0].component == "worker.loop"
         assert rows[0].message == "Worker job claim failure"
         assert rows[0].job_id is None
-        assert detail["worker_id"] == "worker-test"
-        assert detail["failure_kind"] == "claim_failed"
+        assert detail == {
+            "component": "worker.loop",
+            "failure_kind": "unknown",
+            "error_type": "RuntimeError",
+        }
         assert claim_calls["count"] == 2
     finally:
         _delete_system_errors()
@@ -663,9 +667,12 @@ def test_worker_loop_records_handler_exception_and_marks_job_failed(app, tmp_pat
         assert rows[0].component == "worker.loop"
         assert rows[0].message == "Worker loop failure"
         assert rows[0].job_id == job_id
-        assert detail["worker_id"] == "worker-test"
-        assert detail["job_type"] == "ocr_overlay"
-        assert detail["failure_kind"] == "unhandled_exception"
+        assert detail == {
+            "component": "worker.loop",
+            "failure_kind": "unknown",
+            "error_type": "RuntimeError",
+            "job_id": job_id,
+        }
         assert claim_calls["count"] == 2
         assert failed_jobs == [{"job_dir": job_dir, "error_message": "handler failed"}]
     finally:

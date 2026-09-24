@@ -29,6 +29,7 @@ SAFE_DETAIL_FIELDS = (
     "deployment",
     "failure_kind",
     "provider",
+    "translation_provider",
     "model",
     "component",
     "preview_id",

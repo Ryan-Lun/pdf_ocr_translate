@@ -89,14 +89,17 @@ def test_system_error_seam_delivers_sanitized_teams_alert_when_configured(monkey
     assert rows[0].component == "worker.loop"
     assert calls[0]["url"] == "https://teams.example/webhook"
     assert payload["source"] == "worker.loop"
-    assert payload["message"] == "Worker loop failure: boom"
-    assert payload["alert_summary"] == "boom"
-    assert payload["worker_id"] == "worker-1"
-    assert payload["job_type"] == "ocr_overlay"
-    assert payload["failure_kind"] == "claim_failed"
-    assert payload["path"] == "/admin/system-error-logs"
-    assert "traceback" in persisted_detail
-    assert "traceback" not in payload
+    assert payload["message"] == "Worker loop failure"
+    assert "alert_summary" not in payload
+    assert payload["failure_kind"] == "unknown"
+    assert payload["component"] == "worker.loop"
+    assert persisted_detail == {
+        "component": "worker.loop",
+        "failure_kind": "unknown",
+        "error_type": "RuntimeError",
+        "job_id": "a" * 32,
+    }
+    assert "traceback" not in persisted_detail
     assert "query_string" not in payload
     assert "token=secret" not in json.dumps(payload, ensure_ascii=False)
 
