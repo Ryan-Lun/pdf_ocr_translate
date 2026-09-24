@@ -8,7 +8,7 @@ from sqlalchemy import delete
 
 from app import create_app
 from app.config import TestingConfig
-from app.services import alerts, batch, job_store, jobs, realtime_translate
+from app.services import alerts, batch, external_failures, job_store, jobs, realtime_translate
 from tests.db_safety import configure_test_database
 
 
@@ -127,9 +127,9 @@ def test_batch_submit_failure_records_system_error_and_preserves_job_failure(
     assert result is False
     assert record.status == "failed"
     assert record.stage == "translate"
-    assert "timed out" in (record.error_message or "")
+    assert record.error_message == external_failures.user_job_failure_message(job_id)
     assert batch_status["status"] == "failed"
-    assert "timed out" in batch_status["error"]
+    assert batch_status["error"] == external_failures.user_job_failure_message(job_id)
     assert len(rows) == 1
     assert rows[0].component == "batch.translate"
     assert rows[0].job_id == job_id
@@ -180,10 +180,10 @@ def test_batch_poll_failure_records_system_error_and_preserves_job_failure(
     assert result is False
     assert record.status == "failed"
     assert record.stage == "translate"
-    assert "connection failed" in (record.error_message or "")
+    assert record.error_message == external_failures.user_job_failure_message(job_id)
     assert batch_status["status"] == "failed"
     assert batch_status["batch_id"] == "batch-123"
-    assert "connection failed" in batch_status["error"]
+    assert batch_status["error"] == external_failures.user_job_failure_message(job_id)
     assert len(rows) == 1
     assert rows[0].component == "batch.translate"
     assert rows[0].job_id == job_id
@@ -220,10 +220,10 @@ def test_realtime_translate_failure_records_system_error_and_preserves_job_failu
     assert result is False
     assert record.status == "failed"
     assert record.stage == "translate"
-    assert "timed out" in (record.error_message or "")
+    assert record.error_message == external_failures.user_job_failure_message(job_id)
     assert batch_status["status"] == "failed"
     assert batch_status["translate_mode"] == "realtime"
-    assert "timed out" in batch_status["error"]
+    assert batch_status["error"] == external_failures.user_job_failure_message(job_id)
     assert len(rows) == 1
     assert rows[0].component == "realtime.translate"
     assert rows[0].job_id == job_id
@@ -353,7 +353,7 @@ def test_batch_terminal_failed_status_records_system_error_and_preserves_poll_re
     assert result is True
     assert record.status == "failed"
     assert record.stage == "translate"
-    assert record.error_message == "Batch status = failed"
+    assert record.error_message == external_failures.user_job_failure_message(job_id)
     assert batch_status["status"] == "failed"
     assert batch_status["batch_id"] == "batch-failed"
     assert len(rows) == 1
@@ -363,4 +363,4 @@ def test_batch_terminal_failed_status_records_system_error_and_preserves_poll_re
     assert len(alert_calls) == 1
     assert alert_calls[0]["json"]["external_service"] == "openai"
     assert alert_calls[0]["json"]["deployment"] == "batch-prod-deployment"
-    assert alert_calls[0]["json"]["failure_kind"] == "unknown"
+    assert alert_calls[0]["json"]["failure_kind"] == "provider_unavailable"

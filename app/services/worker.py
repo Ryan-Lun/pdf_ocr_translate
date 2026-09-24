@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 
-from . import audit_service, batch, job_handlers, job_store, jobs, state
+from . import audit_service, batch, external_failures, job_handlers, job_store, jobs, state
 
 logger = logging.getLogger(__name__)
 
@@ -11,18 +11,8 @@ logger = logging.getLogger(__name__)
 JOB_HANDLER_REGISTRY = job_handlers.default_job_handler_registry()
 
 
-def _worker_error_detail(
-    *,
-    worker_id: str | None = None,
-    job_type: str | None = None,
-    failure_kind: str,
-) -> dict[str, str]:
-    detail = {"failure_kind": failure_kind}
-    if worker_id:
-        detail["worker_id"] = worker_id
-    if job_type:
-        detail["job_type"] = job_type
-    return detail
+def _worker_error_detail() -> dict[str, str]:
+    return {"stage": "worker", "failure_kind": "worker_failure"}
 
 
 def _record_worker_system_error(
@@ -31,9 +21,6 @@ def _record_worker_system_error(
     *,
     exc: Exception | None = None,
     job_id: str | None = None,
-    worker_id: str | None = None,
-    job_type: str | None = None,
-    failure_kind: str,
 ) -> None:
     try:
         audit_service.record_system_error(
@@ -41,11 +28,7 @@ def _record_worker_system_error(
             message,
             exc=exc,
             job_id=job_id,
-            detail=_worker_error_detail(
-                worker_id=worker_id,
-                job_type=job_type,
-                failure_kind=failure_kind,
-            ),
+            detail=_worker_error_detail(),
         )
     except Exception:
         logger.exception("Failed to record worker system error component=%s", component)
@@ -65,13 +48,11 @@ def process_job(job_id: str) -> None:
 
     handler = JOB_HANDLER_REGISTRY.resolve(record.job_type)
     if handler is None:
-        jobs.fail_job(job_dir, error_message=f"Unsupported job type: {record.job_type}")
+        jobs.fail_job(job_dir, error_message=external_failures.user_job_failure_message(job_id))
         _record_worker_system_error(
             "worker.job",
             "Unsupported worker job type",
             job_id=job_id,
-            job_type=record.job_type,
-            failure_kind="unsupported_job_type",
         )
         return
 
@@ -105,17 +86,11 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
                 recovered_job_ids = job_store.recover_orphaned_active_jobs()
             except Exception as exc:
                 loop_step_failed = True
-                logger.exception(
-                    "Worker orphan recovery failure worker_id=%s error=%s",
-                    worker_name,
-                    exc,
-                )
+                logger.error("Worker orphan recovery failure worker_id=%s", worker_name)
                 _record_worker_system_error(
                     "worker.loop",
                     "Worker orphan recovery failure",
                     exc=exc,
-                    worker_id=worker_name,
-                    failure_kind="orphan_recovery_failed",
                 )
             else:
                 if recovered_job_ids:
@@ -133,17 +108,11 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
                     )
                 except Exception as exc:
                     loop_step_failed = True
-                    logger.exception(
-                        "Worker job claim failure worker_id=%s error=%s",
-                        worker_name,
-                        exc,
-                    )
+                    logger.error("Worker job claim failure worker_id=%s", worker_name)
                     _record_worker_system_error(
                         "worker.loop",
                         "Worker job claim failure",
                         exc=exc,
-                        worker_id=worker_name,
-                        failure_kind="claim_failed",
                     )
 
             if not loop_step_failed:
@@ -153,19 +122,18 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
                     processed_active_batch = batch.poll_active_batch_jobs(limit=1) > 0
                 except Exception as exc:
                     job_id = record.job_id if record is not None else None
-                    job_type = record.job_type if record is not None else None
-                    logger.exception("Worker loop failure job_id=%s error=%s", job_id, exc)
+                    logger.error("Worker loop failure job_id=%s", job_id)
                     _record_worker_system_error(
                         "worker.loop",
                         "Worker loop failure",
                         exc=exc,
                         job_id=job_id,
-                        worker_id=worker_name,
-                        job_type=job_type,
-                        failure_kind="unhandled_exception",
                     )
                     if job_id:
-                        jobs.fail_job(jobs.job_dir(job_id), error_message=str(exc))
+                        jobs.fail_job(
+                            jobs.job_dir(job_id),
+                            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
+                        )
         finally:
             jobs.notify_jobs_update()
         if record is None and not processed_active_batch:

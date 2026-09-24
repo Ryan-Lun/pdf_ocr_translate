@@ -1746,13 +1746,13 @@ def run_batch_translate_job(
                 batch_id=batch_id,
             )
         except Exception as exc:
-            logger.exception("Batch translate poll failed job_id=%s error=%s", job_id, exc)
-            jobs.write_batch_status(job_dir, "failed", **status_meta, batch_id=batch_id, error=str(exc))
+            logger.error("Batch translate poll failed job_id=%s", job_id)
+            jobs.write_batch_status(job_dir, "failed", **status_meta, batch_id=batch_id, error=external_failures.user_job_failure_message(job_id, exc=exc))
             now_ts = time.time()
             jobs.fail_job(
                 job_dir,
                 stage="translate",
-                error_message=str(exc),
+                error_message=external_failures.user_job_failure_message(job_id, exc=exc),
                 completed_at=now_ts,
                 extra_meta={"translate_completed_at": now_ts},
             )
@@ -1764,7 +1764,7 @@ def run_batch_translate_job(
                 detail=external_failures.openai_system_error_detail(
                     stage="translate",
                     deployment=model_name,
-                    failure_kind=external_failures.classify_failure_kind(exc),
+                    exc=exc,
                 ),
             )
             return False
@@ -1873,13 +1873,13 @@ def run_batch_translate_job(
         jobs.write_batch_status(job_dir, "running", **status_meta, batch_id=batch_id)
         return True
     except Exception as exc:
-        logger.exception("Batch translate failed job_id=%s error=%s", job_id, exc)
-        jobs.write_batch_status(job_dir, "failed", **status_meta, error=str(exc))
+        logger.error("Batch translate failed job_id=%s", job_id)
+        jobs.write_batch_status(job_dir, "failed", **status_meta, error=external_failures.user_job_failure_message(job_id, exc=exc))
         now_ts = time.time()
         jobs.fail_job(
             job_dir,
             stage="translate",
-            error_message=str(exc),
+            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
             completed_at=now_ts,
             extra_meta={"translate_completed_at": now_ts},
         )
@@ -1891,7 +1891,7 @@ def run_batch_translate_job(
             detail=external_failures.openai_system_error_detail(
                 stage="translate",
                 deployment=model_name,
-                failure_kind=external_failures.classify_failure_kind(exc),
+                exc=exc,
             ),
         )
         return False
@@ -1951,14 +1951,14 @@ def _poll_batch_translate_job(
         error_message = f"Batch status = {status}"
         final_status = "cancelled" if normalized_status in {"canceled", "cancelled"} else "failed"
         if final_status == "failed":
+            exc = RuntimeError(error_message)
             jobs.fail_job(
                 job_dir,
                 stage="translate",
-                error_message=error_message,
+                error_message=external_failures.user_job_failure_message(job_id, exc=exc),
                 completed_at=now_ts,
                 extra_meta={"translate_completed_at": now_ts},
             )
-            exc = RuntimeError(error_message)
             audit_service.record_system_error(
                 "batch.translate",
                 "Batch translate batch failed",
@@ -1967,7 +1967,7 @@ def _poll_batch_translate_job(
                 detail=external_failures.openai_system_error_detail(
                     stage="translate",
                     deployment=str(status_meta.get("model") or ""),
-                    failure_kind=external_failures.classify_failure_kind(exc),
+                    failure_kind="provider_unavailable",
                 ),
             )
         else:

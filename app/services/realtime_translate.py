@@ -842,13 +842,13 @@ def run_realtime_translate_job(
         )
         return True
     except Exception as exc:
-        logger.exception("Realtime translate failed job_id=%s error=%s", job_id, exc)
-        jobs.write_batch_status(job_dir, "failed", **status_meta, error=str(exc))
+        logger.error("Realtime translate failed job_id=%s", job_id)
+        jobs.write_batch_status(job_dir, "failed", **status_meta, error=external_failures.user_job_failure_message(job_id, exc=exc))
         now_ts = time.time()
         jobs.fail_job(
             job_dir,
             stage="translate",
-            error_message=str(exc),
+            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
             completed_at=now_ts,
             extra_meta={"translate_completed_at": now_ts},
         )
@@ -860,7 +860,7 @@ def run_realtime_translate_job(
             detail=external_failures.openai_system_error_detail(
                 stage="translate",
                 deployment=model_name,
-                failure_kind=external_failures.classify_failure_kind(exc),
+                exc=exc,
             ),
         )
         return False

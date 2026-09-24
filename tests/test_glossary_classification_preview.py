@@ -9,6 +9,7 @@ from app.services import (
     glossary_classification_preview as preview_service,
     job_handlers,
     job_store,
+    state,
 )
 
 
@@ -250,9 +251,10 @@ def test_classification_job_records_one_safe_aggregated_alert_for_preview_fallba
     assert kwargs["job_id"] == job_id
     assert kwargs["detail"] == {
         "stage": "glossary_classification",
-        "job_type": "glossary_classification",
-        "failure_kind": "classifier_retry_exhausted",
-        "component": "glossary.classification",
+        "external_service": "openai",
+        "failure_kind": "provider_unavailable",
+        "translation_provider": "cloud",
+        "deployment": state.DOC_TRANSLATE_MODEL,
         "preview_id": created["id"],
         "library_id": library.library_id,
         "fallback_count": 2,

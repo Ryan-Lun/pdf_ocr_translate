@@ -9,7 +9,7 @@ from pathlib import Path
 
 from werkzeug.utils import secure_filename
 
-from . import audit_service, docx_export, glossary, jobs, markdown_translate, pp_structure, state
+from . import audit_service, docx_export, external_failures, glossary, jobs, markdown_translate, pp_structure, state
 
 logger = logging.getLogger(__name__)
 
@@ -176,20 +176,23 @@ def run_doc_workspace_job(
         )
         write_doc_status(job_dir, "cancelled")
     except Exception as exc:
-        logger.exception("Document workspace failed job_id=%s error=%s", job_id, exc)
+        logger.error("Document workspace failed job_id=%s", job_id)
         audit_service.record_system_error(
             "doc_workspace",
             "Document workspace failed",
             exc=exc,
             job_id=job_id,
-            detail={"job_dir": str(job_dir)},
+            detail={
+                "stage": "structure",
+                "failure_kind": external_failures.classify_failure_kind(exc),
+            },
         )
         jobs.fail_job(
             job_dir,
             stage="failed",
-            error_message=str(exc),
+            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
         )
-        write_doc_status(job_dir, "failed", error=str(exc))
+        write_doc_status(job_dir, "failed", error=external_failures.user_job_failure_message(job_id, exc=exc))
 
 
 def enqueue_doc_job_from_upload(

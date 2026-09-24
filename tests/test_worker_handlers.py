@@ -8,7 +8,7 @@ import uuid
 import pytest
 from sqlalchemy import delete
 
-from app.services import alerts, job_store, jobs, worker
+from app.services import alerts, external_failures, job_store, jobs, worker
 
 
 def _job_id() -> str:
@@ -119,7 +119,7 @@ def test_process_job_records_unknown_job_type_as_failed(app, tmp_path, monkeypat
         assert record is not None
         assert record.status == "failed"
         assert record.stage == "failed"
-        assert record.error_message == "Unsupported job type: unknown_type"
+        assert record.error_message == external_failures.user_job_failure_message(job_id)
         assert len(rows) == 1
         detail = json.loads(rows[0].detail_json or "{}")
         assert rows[0].component == "worker.job"
@@ -127,7 +127,8 @@ def test_process_job_records_unknown_job_type_as_failed(app, tmp_path, monkeypat
         assert rows[0].job_id == job_id
         assert detail == {
             "component": "worker.job",
-            "failure_kind": "unknown",
+            "stage": "worker",
+            "failure_kind": "worker_failure",
             "job_id": job_id,
         }
     finally:
@@ -554,7 +555,8 @@ def test_worker_loop_records_orphan_recovery_exception_and_continues(app, monkey
         assert rows[0].job_id is None
         assert detail == {
             "component": "worker.loop",
-            "failure_kind": "timeout",
+            "stage": "worker",
+            "failure_kind": "worker_failure",
             "error_type": "RuntimeError",
         }
         assert len(alert_calls) == 1
@@ -592,7 +594,8 @@ def test_worker_loop_records_claim_exception_and_continues(app, monkeypatch):
         assert rows[0].job_id is None
         assert detail == {
             "component": "worker.loop",
-            "failure_kind": "unknown",
+            "stage": "worker",
+            "failure_kind": "worker_failure",
             "error_type": "RuntimeError",
         }
         assert claim_calls["count"] == 2
@@ -669,11 +672,12 @@ def test_worker_loop_records_handler_exception_and_marks_job_failed(app, tmp_pat
         assert rows[0].job_id == job_id
         assert detail == {
             "component": "worker.loop",
-            "failure_kind": "unknown",
+            "stage": "worker",
+            "failure_kind": "worker_failure",
             "error_type": "RuntimeError",
             "job_id": job_id,
         }
         assert claim_calls["count"] == 2
-        assert failed_jobs == [{"job_dir": job_dir, "error_message": "handler failed"}]
+        assert failed_jobs == [{"job_dir": job_dir, "error_message": external_failures.user_job_failure_message(job_id)}]
     finally:
         _delete_system_errors()

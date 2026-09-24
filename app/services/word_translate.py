@@ -3074,15 +3074,16 @@ def _local_word_failure_detail(
     job_id: str,
     model: str | None,
     exc: Exception,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Return the only operational fields safe to persist for local failures."""
-    return {
-        "provider": translation_providers.LOCAL_TRANSLATION_PROVIDER,
-        "model": str(model or "").strip() or "unknown",
-        "failure_kind": external_failures.classify_failure_kind(exc),
-        "job_id": job_id,
-        "component": WORD_LOCAL_FAILURE_COMPONENT,
-    }
+    del job_id
+    return external_failures.external_service_failure_detail(
+        stage="translate",
+        external_service="local_translation_provider",
+        translation_provider=translation_providers.LOCAL_TRANSLATION_PROVIDER,
+        model=str(model or "").strip() or "unknown",
+        exc=exc,
+    )
 
 
 def _run_word_job(
@@ -3303,20 +3304,21 @@ def _run_word_job(
                 job_id=job_id,
                 detail=failure_detail,
             )
-            failure_message = (
-                "Local Word translation failed "
-                f"({failure_detail['failure_kind']})."
-            )
+            failure_message = external_failures.user_job_failure_message(job_id, exc=exc)
         else:
-            logger.exception("Word translation failed job_id=%s error=%s", job_id, exc)
+            logger.error("Word translation failed job_id=%s", job_id)
             audit_service.record_system_error(
                 "word_translate",
                 "Word translation failed",
                 exc=exc,
                 job_id=job_id,
-                detail={"job_dir": str(job_dir), "source_path": str(source_path)},
+                detail=external_failures.openai_system_error_detail(
+                    stage="translate",
+                    deployment=str(translation_model or post_edit_model or ""),
+                    exc=exc,
+                ),
             )
-            failure_message = str(exc)
+            failure_message = external_failures.user_job_failure_message(job_id, exc=exc)
         now_ts = time.time()
         jobs.fail_job(
             job_dir,

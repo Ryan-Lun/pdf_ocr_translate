@@ -7,7 +7,7 @@ from sqlalchemy import delete
 
 from app import create_app
 from app.config import TestingConfig
-from app.services import audit_service, diagnostics, job_store
+from app.services import audit_service, diagnostics, external_failures, job_store
 from tests.db_safety import configure_test_database
 
 
@@ -128,3 +128,52 @@ def test_record_system_error_removes_request_query_from_persisted_row(diagnostic
         row = session.query(job_store.SystemErrorLogRecord).one()
 
     assert row.request_path == "/jobs/123"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "failure_kind"),
+    [
+        (401, "auth_failed"),
+        (403, "permission_denied"),
+        (404, "endpoint_not_found"),
+        (429, "rate_limit"),
+    ],
+)
+def test_external_failure_detail_normalizes_provider_status_without_raw_content(
+    status_code, failure_kind
+):
+    exc = RuntimeError("raw provider response token=secret source text")
+    exc.status_code = status_code
+    exc.code = "provider_error"
+    exc.response = type(
+        "Response",
+        (),
+        {"status_code": status_code, "headers": {"x-request-id": "request-123"}},
+    )()
+
+    detail = external_failures.external_service_failure_detail(
+        stage="translate",
+        external_service="openai",
+        translation_provider="cloud",
+        deployment="doc-prod",
+        exc=exc,
+    )
+
+    assert detail == {
+        "stage": "translate",
+        "external_service": "openai",
+        "failure_kind": failure_kind,
+        "translation_provider": "cloud",
+        "deployment": "doc-prod",
+        "status_code": status_code,
+        "provider_error_code": "provider_error",
+        "request_id": "request-123",
+    }
+    assert "secret" not in json.dumps(detail)
+
+
+def test_user_job_failure_message_exposes_only_generic_message_and_job_id():
+    message = external_failures.user_job_failure_message("job-123")
+
+    assert message == "Job failed. Please retry or contact an administrator (Job ID: job-123)."
+    assert "provider" not in message

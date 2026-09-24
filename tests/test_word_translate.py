@@ -15,7 +15,7 @@ from docx.shared import Inches, Pt, Twips
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
-from app.services import glossary, job_store, jobs, state, translation_memory, translation_post_edit
+from app.services import external_failures, glossary, job_store, jobs, state, translation_memory, translation_post_edit
 from app.services.word_translate import (
     EnhancedWordTranslator,
     _cleanup_word_run_artifacts,
@@ -3554,7 +3554,8 @@ def test_run_word_translate_job_completes_local_stage_2_fallback_with_safe_metad
         target_lang="en",
         payload={
             "target_lang": "en",
-            "translation_provider": "local",
+            "external_service": "local_translation_provider",
+        "translation_provider": "local",
             "translation_model": "quality-local-model",
         },
         meta={
@@ -5060,16 +5061,18 @@ def test_local_word_failure_is_fail_closed_and_records_safe_system_error(
     record = job_store.get_job(job_id)
     assert record is not None
     assert record.status == "failed"
-    assert record.error_message == "Local Word translation failed (timeout)."
+    assert record.error_message == external_failures.user_job_failure_message(job_id)
     with app.app_context():
         with job_store.session_scope() as session:
             rows = session.query(job_store.SystemErrorLogRecord).filter_by(job_id=job_id).all()
     assert len(rows) == 1
     detail = json.loads(rows[0].detail_json)
     assert detail == {
+        "stage": "translate",
+        "failure_kind": "timeout",
+        "external_service": "local_translation_provider",
         "translation_provider": "local",
         "model": "quality-local-model",
-        "failure_kind": "timeout",
         "job_id": job_id,
         "component": "word_translate.local",
     }

@@ -11,7 +11,7 @@ from werkzeug.utils import secure_filename
 
 from ocr_pipeline.pipeline import PipelineCancelled, run_pipeline
 
-from . import audit_service, batch, glossary, jobs, ocr, state
+from . import audit_service, batch, external_failures, glossary, jobs, ocr, state
 
 logger = logging.getLogger(__name__)
 
@@ -86,19 +86,22 @@ def run_ocr_pipeline_job(
         jobs.notify_jobs_update()
         return
     except Exception as exc:
-        logger.exception("OCR pipeline failed job_id=%s error=%s", job_id, exc)
+        logger.error("OCR pipeline failed job_id=%s", job_id)
         audit_service.record_system_error(
             "ocr.pipeline",
             "OCR pipeline failed",
             exc=exc,
             job_id=job_id,
-            detail={"stage": "ocr", "job_dir": str(job_dir)},
+            detail={
+                "stage": "ocr",
+                "failure_kind": external_failures.classify_failure_kind(exc),
+            },
         )
         now_ts = time.time()
         jobs.fail_job(
             job_dir,
             stage="ocr",
-            error_message=str(exc),
+            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
             completed_at=now_ts,
             extra_meta={"ocr_completed_at": now_ts},
         )

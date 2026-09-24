@@ -18,6 +18,21 @@
 - Migration 或人工操作注意事項
 - 人工驗收結果
 
+## 0.11.2 - 2026-09-24
+
+### Changed
+
+- 統一翻譯、OCR、PP Structure 與 Worker 的外部服務失敗診斷格式。
+- 將 timeout、驗證失敗、權限不足、端點不存在、頻率限制、連線失敗與無效回應正規化為安全的 failure kind。
+- 使用者錯誤訊息改為僅顯示一般化失敗訊息與 Job ID；System Error 與 Teams Alert 僅保留必要的白名單診斷資訊。
+- 保留 Glossary classification fallback 的單筆彙總告警行為，避免單筆失敗產生大量通知。
+
+### Validation
+
+- 受影響測試與安全診斷測試：147 passed。
+- 完整測試套件：724 passed、16 failed；失敗與既有 route/auth、editor、Glossary traceability、operations CLI 與 worker fixture 基線一致。
+- `compileall` 與 `git diff --check` 通過。
+
 ## 0.11.1 - 2026-09-24
 
 ### Added
