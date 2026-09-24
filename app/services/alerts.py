@@ -1,37 +1,35 @@
 from __future__ import annotations
 
 import logging
-import re
 import socket
 import threading
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Mapping
-from urllib.parse import urlsplit
 
 import requests
 
-from . import state
+from . import diagnostics, state
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TEAMS_ALERT_TIMEOUT_SECONDS = 2.0
 DEFAULT_TEAMS_ALERT_DEDUP_SECONDS = 900.0
 MAX_ALERT_SUMMARY_LENGTH = 500
-SAFE_DETAIL_FIELDS = (
-    "stage",
-    "job_type",
-    "path",
-    "method",
-    "endpoint",
-    "worker_id",
-    "external_service",
-    "deployment",
-    "failure_kind",
-    "provider",
-    "translation_provider",
-    "model",
+SAFE_TEAMS_DETAIL_FIELDS = (
     "component",
+    "stage",
+    "failure_kind",
+    "error_type",
+    "status_code",
+    "provider_error_code",
+    "request_id",
+    "external_service",
+    "translation_provider",
+    "deployment",
+    "model",
+    "job_id",
+    "detail",
     "preview_id",
     "library_id",
     "fallback_count",
@@ -49,11 +47,11 @@ class AlertResult:
 class AlertDedupCache:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._sent_at: dict[tuple[str, str, str, str], float] = {}
+        self._sent_at: dict[tuple[str, ...], float] = {}
 
     def should_send(
         self,
-        key: tuple[str, str, str, str],
+        key: tuple[str, ...],
         *,
         now_ts: float,
         ttl_seconds: float,
@@ -106,19 +104,18 @@ def send_teams_alert(
         DEFAULT_TEAMS_ALERT_DEDUP_SECONDS,
         minimum=0.0,
     )
-    cleaned_source = _clean_text(source) or "unknown"
-    cleaned_message = _clean_text(message) or "System error"
-    cleaned_exception_type = _clean_text(exception_type)
-    cleaned_job_id = _clean_text(job_id)
-    cache_key = (
-        cleaned_source,
-        cleaned_exception_type,
-        cleaned_message,
-        cleaned_job_id,
+    cleaned_source = diagnostics.sanitize_message(source) or "unknown"
+    cleaned_message = diagnostics.sanitize_message(message) or "System error"
+    summary = _build_safe_alert_summary(
+        source=cleaned_source,
+        exception_type=exception_type,
+        job_id=job_id,
+        alert_summary=alert_summary,
+        detail=detail,
     )
     cache = dedup_cache or _DEFAULT_DEDUP_CACHE
     if not bypass_dedup and not cache.should_send(
-        cache_key,
+        _alert_dedup_key(summary),
         now_ts=now_ts,
         ttl_seconds=ttl_seconds,
     ):
@@ -129,10 +126,11 @@ def send_teams_alert(
         config,
         source=cleaned_source,
         message=cleaned_message,
-        exception_type=cleaned_exception_type,
-        job_id=cleaned_job_id,
+        exception_type=exception_type,
+        job_id=job_id,
         alert_summary=alert_summary,
         detail=detail,
+        safe_summary=summary,
         now_ts=now_ts,
     )
     post_fn = post or requests.post
@@ -145,30 +143,22 @@ def send_teams_alert(
     try:
         response = post_fn(webhook_url, json=payload, timeout=timeout_seconds)
         status_code = int(getattr(response, "status_code", 0) or 0)
-        response_text = _clean_text(getattr(response, "text", ""))[:500]
         if 200 <= status_code <= 299:
-            return AlertResult(sent=True, status_code=status_code, response_text=response_text)
-        logger.warning(
-            "Teams Alert delivery failed status_code=%s response=%s",
-            status_code,
-            response_text,
-        )
+            return AlertResult(sent=True, status_code=status_code)
+        logger.warning("teams_alert_delivery_failed status_code=%s", status_code)
         return AlertResult(
             sent=False,
             reason="delivery_failed",
             status_code=status_code,
-            response_text=response_text,
         )
-    except requests.exceptions.Timeout as exc:
-        error_text = _clean_text(f"{type(exc).__name__}: {exc}")[:500]
-        logger.warning("Teams Alert delivery timed out error=%s", exc)
-        return AlertResult(sent=False, reason="timeout", response_text=error_text)
-    except requests.exceptions.RequestException as exc:
-        error_text = _clean_text(f"{type(exc).__name__}: {exc}")[:500]
-        logger.warning("Teams Alert delivery request failed error=%s", exc)
-        return AlertResult(sent=False, reason="request_failed", response_text=error_text)
-    except Exception as exc:
-        logger.warning("Teams Alert delivery failed error=%s", exc)
+    except requests.exceptions.Timeout:
+        logger.warning("teams_alert_delivery_failed failure_kind=timeout")
+        return AlertResult(sent=False, reason="timeout")
+    except requests.exceptions.RequestException:
+        logger.warning("teams_alert_delivery_failed failure_kind=connection_failed")
+        return AlertResult(sent=False, reason="request_failed")
+    except Exception:
+        logger.warning("teams_alert_delivery_failed failure_kind=unknown")
         return AlertResult(sent=False, reason="delivery_failed")
 
 
@@ -207,48 +197,80 @@ def build_teams_alert_payload(
     job_id: str | None = None,
     alert_summary: str | None = None,
     detail: Mapping[str, Any] | None = None,
+    safe_summary: Mapping[str, Any] | None = None,
     now_ts: float | None = None,
 ) -> dict[str, Any]:
     timestamp = datetime.fromtimestamp(_default_now() if now_ts is None else now_ts)
-    cleaned_message = _clean_text(message) or "System error"
-    cleaned_alert_summary = _clean_alert_summary(
-        alert_summary
-        or (detail or {}).get("alert_summary")
-        or (detail or {}).get("exception_message")
+    summary = dict(
+        safe_summary
+        or _build_safe_alert_summary(
+            source=source,
+            exception_type=exception_type,
+            job_id=job_id,
+            alert_summary=alert_summary,
+            detail=detail,
+        )
     )
+    cleaned_message = diagnostics.sanitize_message(message) or "System error"
+    cleaned_detail = diagnostics.sanitize_message(summary.get("detail"))
     payload: dict[str, Any] = {
         "status": "ERROR",
         "host": _clean_text(config.get("TEAMS_ALERT_HOST")) or socket.gethostname(),
         "time": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-        "message": _compose_alert_message(cleaned_message, cleaned_alert_summary),
-        "source": _clean_text(source) or "unknown",
+        "message": _compose_alert_message(cleaned_message, cleaned_detail),
+        "source": diagnostics.sanitize_message(source) or "unknown",
         "environment": _clean_text(config.get("APP_ENV")) or "unknown",
     }
-    cleaned_job_id = _clean_text(job_id)
-    if cleaned_job_id:
-        payload["job_id"] = cleaned_job_id
-    cleaned_exception_type = _clean_text(exception_type)
-    if cleaned_exception_type:
-        payload["exception_type"] = cleaned_exception_type
-    if cleaned_alert_summary:
-        payload["alert_summary"] = cleaned_alert_summary
-    for field in SAFE_DETAIL_FIELDS:
-        value = _clean_text((detail or {}).get(field))
-        if not value:
-            continue
-        if field == "path":
-            value = _path_without_query(value)
-        if value:
+    for field in SAFE_TEAMS_DETAIL_FIELDS:
+        value = summary.get(field)
+        if value not in (None, ""):
             payload[field] = value
     return payload
 
 
-def _compose_alert_message(message: str, alert_summary: str) -> str:
+def _build_safe_alert_summary(
+    *,
+    source: str,
+    exception_type: str,
+    job_id: str | None,
+    alert_summary: str | None,
+    detail: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    source_detail = dict(detail or {})
+    if exception_type and not source_detail.get("error_type"):
+        source_detail["error_type"] = exception_type
+    summary = diagnostics.build_safe_diagnostic_summary(
+        component=source,
+        detail=source_detail,
+        job_id=job_id,
+    )
+    cleaned_detail = diagnostics.sanitize_message(alert_summary)
+    if cleaned_detail:
+        summary["detail"] = cleaned_detail
+    return summary
+
+
+def _alert_dedup_key(summary: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        _clean_text(summary.get(field))
+        for field in (
+            "component",
+            "failure_kind",
+            "external_service",
+            "translation_provider",
+            "deployment",
+            "model",
+            "status_code",
+        )
+    )
+
+
+def _compose_alert_message(message: str, detail: str) -> str:
     cleaned_message = _clean_text(message) or "System error"
-    cleaned_summary = _clean_text(alert_summary)
-    if not cleaned_summary or cleaned_summary in cleaned_message:
+    cleaned_detail = _clean_text(detail)
+    if not cleaned_detail or cleaned_detail in cleaned_message:
         return cleaned_message[:MAX_ALERT_SUMMARY_LENGTH]
-    return f"{cleaned_message}: {cleaned_summary}"[:MAX_ALERT_SUMMARY_LENGTH]
+    return f"{cleaned_message}: {cleaned_detail}"[:MAX_ALERT_SUMMARY_LENGTH]
 
 
 def _default_now() -> float:
@@ -283,39 +305,3 @@ def _float_config(
 
 def _clean_text(value: Any) -> str:
     return " ".join(str(value or "").split()).strip()
-
-
-def _clean_alert_summary(value: Any) -> str:
-    text = _clean_text(value)
-    if not text:
-        return ""
-    text = _strip_urls_to_paths(text)
-    text = _redact_sensitive_pairs(text)
-    return text[:MAX_ALERT_SUMMARY_LENGTH]
-
-
-def _strip_urls_to_paths(value: str) -> str:
-    def replace(match: re.Match[str]) -> str:
-        parsed = urlsplit(match.group(0))
-        return parsed.path or "[url]"
-
-    return re.sub(r"https?://[^\s]+", replace, value)
-
-
-def _redact_sensitive_pairs(value: str) -> str:
-    patterns = (
-        r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|credential)\s*[:=]\s*[^\s,;]+",
-        r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+",
-        r"(?i)([?&](?:token|key|code|secret|password|signature|sig)=)[^&\s]+",
-    )
-    redacted = value
-    for pattern in patterns:
-        redacted = re.sub(pattern, lambda match: f"{match.group(1)}=[redacted]", redacted)
-    return redacted
-
-
-def _path_without_query(value: str) -> str:
-    parsed = urlsplit(value)
-    if parsed.scheme or parsed.netloc:
-        return parsed.path
-    return value.split("?", 1)[0].split("#", 1)[0]

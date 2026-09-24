@@ -279,6 +279,6 @@ def test_classification_alert_payload_keeps_only_safe_aggregate_metadata():
     assert payload["preview_id"] == "preview-123"
     assert payload["library_id"] == "7"
     assert payload["fallback_count"] == "2"
-    assert payload["failure_kind"] == "classifier_retry_exhausted"
+    assert payload["failure_kind"] == "provider_unavailable"
     assert "raw_response" not in payload
     assert "prompt" not in payload

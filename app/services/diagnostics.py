@@ -49,6 +49,7 @@ _FAILURE_KIND_ALIASES = {
     "auth": "auth_failed",
     "quota": "rate_limit",
     "request_failed": "connection_failed",
+    "classifier_retry_exhausted": "provider_unavailable",
 }
 _TEXT_FIELDS = frozenset(SAFE_DIAGNOSTIC_FIELDS) - {"attempt", "status_code"}
 _MAX_DETAIL_LENGTH = 500

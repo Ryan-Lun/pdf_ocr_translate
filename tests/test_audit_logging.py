@@ -196,6 +196,7 @@ def test_record_system_error_sends_teams_alert_and_persists_row(audit_app, monke
         return type("Response", (), {"status_code": 204, "text": ""})()
 
     monkeypatch.setattr(alerts.requests, "post", fake_post)
+    monkeypatch.setattr(alerts, "_DEFAULT_DEDUP_CACHE", alerts.AlertDedupCache())
 
     with audit_app.app_context():
         assert audit_service.record_system_error(
@@ -218,7 +219,7 @@ def test_record_system_error_sends_teams_alert_and_persists_row(audit_app, monke
     assert calls[0]["timeout"] == 2.0
     assert calls[0]["json"]["source"] == "worker.loop"
     assert calls[0]["json"]["message"] == "Worker loop failure"
-    assert calls[0]["json"]["exception_type"] == "RuntimeError"
+    assert calls[0]["json"]["error_type"] == "RuntimeError"
     assert "alert_summary" not in calls[0]["json"]
     assert calls[0]["json"]["job_id"] == "c" * 32
     assert calls[0]["json"]["stage"] == "failed"

@@ -68,18 +68,14 @@ def test_teams_alert_posts_safe_payload_when_enabled():
                 "status": "ERROR",
                 "host": "translate-prod-01",
                 "time": "1970-01-01 08:16:40",
-                "message": "OCR API 請求連續失敗 3 次: internal secret",
+                "message": "OCR API 請求連續失敗 3 次",
                 "source": "ocr.pipeline",
                 "environment": "production",
                 "job_id": "abc123",
-                "job_type": "ocr_overlay",
                 "stage": "ocr",
-                "exception_type": "RuntimeError",
-                "alert_summary": "internal secret",
-                "path": "/api/job/abc123",
-                "method": "POST",
-                "endpoint": "api.batch_translate",
-                "worker_id": "worker-1",
+                "component": "ocr.pipeline",
+                "error_type": "RuntimeError",
+                "failure_kind": "unknown",
             },
         }
     ]
@@ -120,7 +116,7 @@ def test_teams_alert_sanitizes_and_truncates_alert_summary():
     )
 
     assert result.sent is True
-    summary = calls[0]["json"]["alert_summary"]
+    summary = calls[0]["json"]["detail"]
     assert calls[0]["json"]["message"].startswith(
         "Batch translate failed: OpenAI request failed url=/v1/jobs"
     )
@@ -133,7 +129,7 @@ def test_teams_alert_sanitizes_and_truncates_alert_summary():
     assert "raw_request_body" not in calls[0]["json"]
 
 
-def test_teams_alert_message_includes_exception_summary_fallback():
+def test_teams_alert_does_not_use_exception_message_as_detail():
     payload = alerts.build_teams_alert_payload(
         {"APP_ENV": "production", "TEAMS_ALERT_HOST": "host-1"},
         source="ocr.pipeline",
@@ -146,10 +142,9 @@ def test_teams_alert_message_includes_exception_summary_fallback():
         now_ts=1000.0,
     )
 
-    assert payload["message"] == (
-        "OCR pipeline failed: OCR API request timed out after 0.1 seconds token=[redacted]"
-    )
-    assert payload["alert_summary"] == "OCR API request timed out after 0.1 seconds token=[redacted]"
+    assert payload["message"] == "OCR pipeline failed"
+    assert "detail" not in payload
+    assert "exception_message" not in payload
 
 
 def test_teams_alert_includes_external_service_safe_fields_only():
@@ -230,6 +225,13 @@ def test_teams_alert_deduplicates_repeated_alerts():
         message="Worker loop failure",
         exception_type="RuntimeError",
         job_id="job-1",
+        detail={
+            "failure_kind": "timeout",
+            "external_service": "openai",
+            "deployment": "doc-prod",
+            "model": "gpt-4o",
+            "status_code": 429,
+        },
         post=lambda *args, **kwargs: calls.append((args, kwargs)) or FakeResponse(),
         dedup_cache=cache,
         now=lambda: 1000.0,
@@ -239,7 +241,14 @@ def test_teams_alert_deduplicates_repeated_alerts():
         source="worker.loop",
         message="Worker loop failure",
         exception_type="RuntimeError",
-        job_id="job-1",
+        job_id="job-2",
+        detail={
+            "failure_kind": "timeout",
+            "external_service": "openai",
+            "deployment": "doc-prod",
+            "model": "gpt-4o",
+            "status_code": 429,
+        },
         post=lambda *args, **kwargs: calls.append((args, kwargs)) or FakeResponse(),
         dedup_cache=cache,
         now=lambda: 1100.0,
@@ -339,7 +348,7 @@ def test_teams_alert_logs_warning_and_does_not_raise_on_delivery_failure(monkeyp
 
     assert result.sent is False
     assert result.reason == "delivery_failed"
-    assert warnings[0][0] == "Teams Alert delivery failed error=%s"
+    assert warnings[0][0] == "teams_alert_delivery_failed failure_kind=unknown"
 
 
 def test_teams_alert_logs_warning_and_does_not_raise_on_non_2xx(monkeypatch):
@@ -362,8 +371,8 @@ def test_teams_alert_logs_warning_and_does_not_raise_on_non_2xx(monkeypatch):
     assert result.sent is False
     assert result.reason == "delivery_failed"
     assert result.status_code == 500
-    assert warnings[0][0] == "Teams Alert delivery failed status_code=%s response=%s"
-    assert warnings[0][1] == (500, "server error")
+    assert warnings[0][0] == "teams_alert_delivery_failed status_code=%s"
+    assert warnings[0][1] == (500,)
 
 
 def test_startup_warns_when_teams_alert_enabled_without_webhook(monkeypatch):
@@ -441,7 +450,7 @@ def test_alerts_test_teams_cli_fails_on_rejected_webhook(monkeypatch):
     assert result.exit_code != 0
     assert "Teams Alert test failed reason=delivery_failed" in result.output
     assert "status_code=500" in result.output
-    assert "response=server error" in result.output
+    assert "response=" not in result.output
 
 
 def test_alerts_test_teams_cli_fails_on_timeout(monkeypatch):
@@ -460,7 +469,7 @@ def test_alerts_test_teams_cli_fails_on_timeout(monkeypatch):
 
     assert result.exit_code != 0
     assert "Teams Alert test failed reason=timeout" in result.output
-    assert "response=Timeout: timed out" in result.output
+    assert "response=" not in result.output
 
 
 def test_alerts_test_teams_cli_fails_on_request_failure(monkeypatch):
@@ -479,4 +488,40 @@ def test_alerts_test_teams_cli_fails_on_request_failure(monkeypatch):
 
     assert result.exit_code != 0
     assert "Teams Alert test failed reason=request_failed" in result.output
-    assert "response=RequestException: connection failed" in result.output
+    assert "response=" not in result.output
+
+
+def test_teams_alert_dedup_keeps_different_model_or_status_separate():
+    calls = []
+    config = {
+        "TEAMS_ALERT_ENABLED": True,
+        "TEAMS_ALERT_WEBHOOK_URL": "https://teams.example/webhook",
+        "TEAMS_ALERT_DEDUP_SECONDS": 900,
+    }
+    cache = alerts.AlertDedupCache()
+    base_detail = {
+        "failure_kind": "timeout",
+        "external_service": "openai",
+        "deployment": "doc-prod",
+        "model": "gpt-4o",
+        "status_code": 429,
+    }
+
+    for job_id, detail in (
+        ("job-1", base_detail),
+        ("job-2", {**base_detail, "model": "gpt-4.1"}),
+        ("job-3", {**base_detail, "status_code": 503}),
+    ):
+        result = alerts.send_teams_alert(
+            config,
+            source="batch.translate",
+            message="Batch translate failed",
+            job_id=job_id,
+            detail=detail,
+            post=lambda *args, **kwargs: calls.append((args, kwargs)) or FakeResponse(),
+            dedup_cache=cache,
+            now=lambda: 1000.0,
+        )
+        assert result.sent is True
+
+    assert len(calls) == 3

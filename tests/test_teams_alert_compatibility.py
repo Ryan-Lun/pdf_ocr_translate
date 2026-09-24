@@ -38,6 +38,7 @@ def _system_error_rows():
 
 def _configured_alert_app(monkeypatch, **config_overrides):
     configure_test_database(monkeypatch)
+    monkeypatch.setattr(alerts, "_DEFAULT_DEDUP_CACHE", alerts.AlertDedupCache())
     monkeypatch.setattr(TestingConfig, "AUTH_ENABLED", True)
     monkeypatch.setattr(TestingConfig, "AUTH_STUB_ENABLED", True)
     monkeypatch.setattr(TestingConfig, "SECRET_KEY", "test-secret")
