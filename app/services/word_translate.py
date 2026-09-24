@@ -27,6 +27,7 @@ from werkzeug.utils import secure_filename
 
 from . import (
     audit_service,
+    diagnostics,
     external_failures,
     glossary,
     jobs,
@@ -2562,7 +2563,7 @@ class EnhancedWordTranslator:
                     attempt=1,
                     error=str(exc),
                 )
-            logger.warning("Word batch translation failed, falling back to singles error=%s", exc)
+            diagnostics.log_exception(logger, logging.WARNING, "word_batch_fallback_to_singles", exc, component="word.translate", stage="batch_fallback")
             if warning_callback is not None:
                 warning_callback(f"Word 批次翻譯失敗，改用逐段翻譯：{exc}")
             results = {}
@@ -3292,12 +3293,7 @@ def _run_word_job(
                 model=translation_model or post_edit_model,
                 exc=exc,
             )
-            logger.error(
-                "Local Word translation failed job_id=%s model=%s failure_kind=%s",
-                job_id,
-                failure_detail["model"],
-                failure_detail["failure_kind"],
-            )
+            diagnostics.log_exception(logger, logging.ERROR, "local_word_translation_failed", exc, component=WORD_LOCAL_FAILURE_COMPONENT, stage="translate", job_id=job_id, model=failure_detail["model"], failure_kind=failure_detail["failure_kind"])
             audit_service.record_system_error(
                 WORD_LOCAL_FAILURE_COMPONENT,
                 "Local Word translation failed",
@@ -3306,7 +3302,7 @@ def _run_word_job(
             )
             failure_message = external_failures.user_job_failure_message(job_id, exc=exc)
         else:
-            logger.error("Word translation failed job_id=%s", job_id)
+            diagnostics.log_exception(logger, logging.ERROR, "word_translation_failed", exc, component="word_translate", stage="translate", job_id=job_id)
             audit_service.record_system_error(
                 "word_translate",
                 "Word translation failed",

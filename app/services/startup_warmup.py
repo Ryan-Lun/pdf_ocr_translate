@@ -6,7 +6,7 @@ import time
 
 import requests
 
-from . import openai_config, state
+from . import diagnostics, openai_config, state
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def _warm_openai_clients() -> None:
         openai_config.create_async_client()
         logger.info("Startup warmup: OpenAI clients initialized.")
     except Exception as exc:
-        logger.warning("Startup warmup: failed to initialize OpenAI clients: %s", exc)
+        diagnostics.log_exception(logger, logging.WARNING, "startup_warmup_openai_failed", exc, component="startup.warmup", stage="openai")
 
 
 def _warm_bge_model() -> None:
@@ -83,7 +83,7 @@ def _warm_bge_model() -> None:
             return
         logger.info("Startup warmup: BGE-M3 model loaded.")
     except Exception as exc:
-        logger.warning("Startup warmup: failed to load BGE-M3 model: %s", exc)
+        diagnostics.log_exception(logger, logging.WARNING, "startup_warmup_bge_failed", exc, component="startup.warmup", stage="bge")
 
 
 def _warm_triton_service() -> None:
@@ -104,4 +104,4 @@ def _warm_triton_service() -> None:
             response.status_code,
         )
     except Exception as exc:
-        logger.warning("Startup warmup: Triton warmup request failed: %s", exc)
+        diagnostics.log_exception(logger, logging.WARNING, "startup_warmup_triton_failed", exc, component="startup.warmup", stage="triton", external_service="table_recognition")

@@ -17,7 +17,7 @@ from lang_utils import (
     traditional_chinese_instruction,
 )
 
-from . import glossary, openai_config, state, translation_debug, translation_post_edit
+from . import diagnostics, glossary, openai_config, state, translation_debug, translation_post_edit
 
 logger = logging.getLogger(__name__)
 DOC_TRANSLATE_MAX_RETRIES = 3
@@ -395,7 +395,7 @@ def _post_edit_markdown_translation(
             target_lang=target_lang,
         )
     except Exception as exc:
-        logger.warning("Markdown Stage 2 post-edit failed, using Stage 1 draft error=%s", exc)
+        diagnostics.log_exception(logger, logging.WARNING, "markdown_stage_2_failed", exc, component="pdf.markdown", stage="stage_2")
         if warning_callback is not None:
             warning_callback(f"PDF 翻譯重建 Stage 2 後編輯失敗，沿用 Stage 1 譯文：{exc}")
         if debug_job_dir is not None:

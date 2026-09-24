@@ -13,7 +13,7 @@ from typing import Any
 import fitz
 import requests
 
-from . import job_store, state
+from . import diagnostics, job_store, state
 from ocr_pipeline.pipeline import filter_ppstructure_data_by_score
 from lang_utils import normalize_lang_code
 
@@ -62,7 +62,7 @@ def _post_table_recogntion_v2(payload: dict[str, Any]) -> dict[str, Any]:
                 raise RuntimeError(str(output.get("errorMsg") or "Region OCR failed."))
             return output
         except Exception as exc:
-            logger.warning("Region OCR attempt failed attempt=%s error=%s", attempt + 1, exc)
+            diagnostics.log_exception(logger, logging.WARNING, "region_ocr_attempt_failed", exc, component="ocr.region", stage="request", attempt=attempt + 1)
             error_detail = _format_table_recogntion_v2_error(exc)
             if attempt == TABLE_RECOGNTION_V2_MAX_RETRIES - 1:
                 raise RuntimeError(
@@ -125,7 +125,7 @@ def update_pp_json_should_translate(job_dir: Path) -> None:
     try:
         from ocr_pipeline.paragraph_align import align_and_update_json
     except Exception as exc:
-        logger.warning("ocr_pipeline.paragraph_align import failed: %s", exc)
+        diagnostics.log_exception(logger, logging.WARNING, "paragraph_alignment_import_failed", exc, component="ocr.paragraph_alignment", stage="import")
         return
     for path in sorted(pp_dir.glob("*.json")):
         try:
@@ -133,7 +133,7 @@ def update_pp_json_should_translate(job_dir: Path) -> None:
             updated = align_and_update_json(data)
             path.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:
-            logger.warning("paragraph alignment update failed for %s: %s", path.name, exc)
+            diagnostics.log_exception(logger, logging.WARNING, "paragraph_alignment_update_failed", exc, component="ocr.paragraph_alignment", stage="update", file=path.name)
 
 
 def bbox_to_poly(
@@ -878,7 +878,7 @@ def apply_edits_to_pdf(job_id: str, job_dir: Path, edits: dict[str, Any]) -> Pat
                 page.insert_font(fontname=font_alias, fontfile=fontfile)
                 page_fontname = font_alias
             except RuntimeError as exc:
-                logger.warning("Failed to register PDF edit font %s: %s", fontfile, exc)
+                diagnostics.log_exception(logger, logging.WARNING, "pdf_edit_font_registration_failed", exc, component="ocr.pdf_edit", stage="font_registration", font=fontfile)
                 page_fontname = None
 
         dbg_shape = page.new_shape() if debug_boxes else None

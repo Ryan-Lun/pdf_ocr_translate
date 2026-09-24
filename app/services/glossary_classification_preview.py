@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select
 
-from . import glossary, glossary_classifier, job_store
+from . import diagnostics, glossary, glossary_classifier, job_store
 
 PREVIEW_STATUS_QUEUED = "queued"
 PREVIEW_STATUS_RUNNING = "running"
@@ -251,7 +251,7 @@ def classify_preview(preview_id: str, *, library_name: str, department_code: str
                 except Exception as exc:
                     item.validation_type = glossary.VALIDATION_TYPE_LEXICAL_REQUIRED
                     item.classification_source, item.classification_status = glossary_classifier.CLASSIFICATION_SOURCE_FALLBACK, glossary_classifier.CLASSIFICATION_STATUS_FAILED
-                    item.classification_reason, item.status, item.error_message = "Classification failed; lexical-required fallback applied.", ITEM_STATUS_FAILED, str(exc)[:500]
+                    item.classification_reason, item.status, item.error_message = "Classification failed; lexical-required fallback applied.", ITEM_STATUS_FAILED, diagnostics.sanitize_message(exc, maximum_length=500)
                 item.updated_at = _now()
                 preview.completed_count += 1
             preview.updated_at = _now()

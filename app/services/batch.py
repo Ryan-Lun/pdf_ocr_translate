@@ -17,6 +17,7 @@ from lang_utils import (
 
 from . import (
     audit_service,
+    diagnostics,
     document_terms,
     external_failures,
     glossary,
@@ -1390,7 +1391,7 @@ def _post_edit_batch_translations(
             target_lang=target_lang,
         )
     except Exception as exc:
-        logger.warning("PDF batch Stage 2 post-edit failed, using Stage 1 drafts error=%s", exc)
+        diagnostics.log_exception(logger, logging.WARNING, "pdf_batch_stage_2_failed", exc, component="pdf.batch", stage="stage_2")
         if job_dir is not None:
             translation_post_edit.write_post_edit_artifact(
                 job_dir,
@@ -1746,7 +1747,7 @@ def run_batch_translate_job(
                 batch_id=batch_id,
             )
         except Exception as exc:
-            logger.error("Batch translate poll failed job_id=%s", job_id)
+            diagnostics.log_exception(logger, logging.ERROR, "batch_translate_poll_failed", exc, component="batch.translate", stage="poll", job_id=job_id)
             jobs.write_batch_status(job_dir, "failed", **status_meta, batch_id=batch_id, error=external_failures.user_job_failure_message(job_id, exc=exc))
             now_ts = time.time()
             jobs.fail_job(
@@ -1873,7 +1874,7 @@ def run_batch_translate_job(
         jobs.write_batch_status(job_dir, "running", **status_meta, batch_id=batch_id)
         return True
     except Exception as exc:
-        logger.error("Batch translate failed job_id=%s", job_id)
+        diagnostics.log_exception(logger, logging.ERROR, "batch_translate_failed", exc, component="batch.translate", stage="submit", job_id=job_id)
         jobs.write_batch_status(job_dir, "failed", **status_meta, error=external_failures.user_job_failure_message(job_id, exc=exc))
         now_ts = time.time()
         jobs.fail_job(

@@ -1,6 +1,9 @@
 from __future__ import annotations
+import logging
 
 from .shared import (
+    diagnostics,
+    logger,
     Any,
     _can_delete_template,
     _can_edit_template,
@@ -248,7 +251,8 @@ def apply_document_template(template_id: str):
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "template_apply_failed", exc, component="template.api", stage="apply")
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="文件範本套用失敗，請重新嘗試或聯絡系統管理員。")}), 500
     jobs.notify_jobs_update()
     return jsonify(
         {

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 
-from . import audit_service, batch, external_failures, job_handlers, job_store, jobs, state
+from . import audit_service, batch, diagnostics, external_failures, job_handlers, job_store, jobs, state
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ def _record_worker_system_error(
             detail=_worker_error_detail(),
         )
     except Exception:
-        logger.exception("Failed to record worker system error component=%s", component)
+        diagnostics.log_exception(logger, logging.ERROR, "worker_system_error_record_failed", Exception("Failed to record worker system error"), component="worker.audit", stage="record", failed_component=component)
 
 
 def process_job(job_id: str) -> None:
@@ -86,7 +86,7 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
                 recovered_job_ids = job_store.recover_orphaned_active_jobs()
             except Exception as exc:
                 loop_step_failed = True
-                logger.error("Worker orphan recovery failure worker_id=%s", worker_name)
+                diagnostics.log_exception(logger, logging.ERROR, "worker_orphan_recovery_failed", exc, component="worker.loop", stage="recovery", worker_id=worker_name)
                 _record_worker_system_error(
                     "worker.loop",
                     "Worker orphan recovery failure",
@@ -108,7 +108,7 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
                     )
                 except Exception as exc:
                     loop_step_failed = True
-                    logger.error("Worker job claim failure worker_id=%s", worker_name)
+                    diagnostics.log_exception(logger, logging.ERROR, "worker_job_claim_failed", exc, component="worker.loop", stage="claim", worker_id=worker_name)
                     _record_worker_system_error(
                         "worker.loop",
                         "Worker job claim failure",
@@ -122,7 +122,7 @@ def run_worker_loop(worker_id: str | None = None, poll_seconds: float | None = N
                     processed_active_batch = batch.poll_active_batch_jobs(limit=1) > 0
                 except Exception as exc:
                     job_id = record.job_id if record is not None else None
-                    logger.error("Worker loop failure job_id=%s", job_id)
+                    diagnostics.log_exception(logger, logging.ERROR, "worker_loop_failed", exc, component="worker.loop", stage="process", job_id=job_id)
                     _record_worker_system_error(
                         "worker.loop",
                         "Worker loop failure",

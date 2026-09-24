@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from .shared import (
     abort,
     api_bp,
     batch,
+    diagnostics,
     glossary,
     io,
     jobs,
@@ -666,8 +668,8 @@ def glossary_retranslate(job_id: str):
                 raise RuntimeError(f"Empty translation result for glossary term match: {source_text}")
             translated_by_source[source_key] = translated_text
     except Exception as exc:
-        logger.exception("Glossary retranslate failed job_id=%s term=%s error=%s", job_id, source_term, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "glossary_retranslate_failed", exc, component="glossary.retranslate", stage="translate", job_id=job_id)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="詞彙重新翻譯失敗，請重新嘗試或聯絡系統管理員。")}), 500
 
     updated_count = 0
     for box in matched_boxes:
@@ -694,7 +696,8 @@ def glossary_retranslate(job_id: str):
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "glossary_operation_failed", exc, component="glossary.api", stage="operation")
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="操作失敗，請重新嘗試或聯絡系統管理員。")}), 500
     jobs.notify_jobs_update()
     return jsonify(
         {

@@ -97,8 +97,8 @@ def user_job_failure_message(job_id: object | None, *, exc: Exception | None = N
         return safe_message
     cleaned_job_id = " ".join(str(job_id or "").split()).strip()
     if cleaned_job_id:
-        return f"Job failed. Please retry or contact an administrator (Job ID: {cleaned_job_id})."
-    return "Job failed. Please retry or contact an administrator."
+        return f"任務失敗，請重新嘗試或聯絡系統管理員（Job ID：{cleaned_job_id}）。"
+    return "任務失敗，請重新嘗試或聯絡系統管理員。"
 
 
 def _status_code_from_exception(exc: Exception | None) -> int | None:

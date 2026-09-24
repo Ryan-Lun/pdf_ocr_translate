@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 
 from .shared import (
     _can_view_active_editors,
@@ -13,6 +14,7 @@ from .shared import (
     abort,
     api_bp,
     batch,
+    diagnostics,
     glossary,
     job_glossary,
     jobs,
@@ -304,8 +306,8 @@ def batch_restore(job_id: str):
         logger.info("Batch translate restored edits.json job_id=%s", job_id)
         jobs.notify_jobs_update()
     except Exception as exc:
-        logger.exception("Batch translate restore failed job_id=%s error=%s", job_id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "batch_translate_restore_failed", exc, component="batch.restore", stage="apply", job_id=job_id)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="翻譯結果寫回失敗，請重新嘗試或聯絡系統管理員。")}), 500
 
     return jsonify({"ok": True})
 
@@ -367,7 +369,8 @@ def save_job(job_id: str):
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, payload)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "editor_operation_failed", exc, component="editor.api", stage="operation", job_id=job_id)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="操作失敗，請重新嘗試或聯絡系統管理員。")}), 500
     jobs.notify_jobs_update()
     return jsonify(
         {
@@ -461,7 +464,8 @@ def apply_consistency(job_id: str):
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "editor_operation_failed", exc, component="editor.api", stage="operation", job_id=job_id)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="操作失敗，請重新嘗試或聯絡系統管理員。")}), 500
     jobs.notify_jobs_update()
     return jsonify(
         {
@@ -537,7 +541,8 @@ def apply_paragraph_term(job_id: str):
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "editor_operation_failed", exc, component="editor.api", stage="operation", job_id=job_id)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="操作失敗，請重新嘗試或聯絡系統管理員。")}), 500
     jobs.notify_jobs_update()
     return jsonify(
         {
@@ -585,8 +590,8 @@ def region_ocr_preview(job_id: str):
         source_lines = [item for item in source_lines if item]
         merged_source_text = "\n".join(source_lines).strip()
     except Exception as exc:
-        logger.exception("Region OCR preview failed job_id=%s page=%s error=%s", job_id, page_idx, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "region_ocr_preview_failed", exc, component="editor.region_ocr", stage="ocr", job_id=job_id, page=page_idx)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="區域 OCR 失敗，請重新嘗試或聯絡系統管理員。")}), 500
 
     region_bbox = region_data.get("region_bbox") or bbox
     merged_bbox = region_data.get("merged_bbox") or region_bbox
@@ -667,13 +672,8 @@ def _retranslate_boxes(
             glossary_entries=glossary_entries,
         )
     except Exception as exc:
-        logger.exception(
-            "Box retranslate failed job_id=%s targets=%s error=%s",
-            job_id,
-            len(normalized_targets),
-            exc,
-        )
-        return {"ok": False, "error": str(exc)}, 500
+        diagnostics.log_exception(logger, logging.ERROR, "box_retranslate_failed", exc, component="editor.box_retranslate", stage="translate", job_id=job_id, target_count=len(normalized_targets))
+        return {"ok": False, "error": diagnostics.safe_api_error(exc, fallback="區塊重新翻譯失敗，請重新嘗試或聯絡系統管理員。")}, 500
 
     if len(translations) != len(normalized_targets):
         return {"ok": False, "error": "Translation result count mismatch."}, 500
@@ -746,7 +746,8 @@ def _retranslate_boxes(
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}, 500
+        diagnostics.log_exception(logger, logging.ERROR, "editor_operation_failed", exc, component="editor.api", stage="operation", job_id=job_id)
+        return {"ok": False, "error": diagnostics.safe_api_error(exc, fallback="操作失敗，請重新嘗試或聯絡系統管理員。")}, 500
     jobs.notify_jobs_update()
     return (
         {
@@ -900,8 +901,8 @@ def retranslate_region(job_id: str):
             glossary_entries=glossary_entries,
         )
     except Exception as exc:
-        logger.exception("Region retranslate failed job_id=%s page=%s error=%s", job_id, page_idx, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "region_retranslate_failed", exc, component="editor.region_retranslate", stage="translate", job_id=job_id, page=page_idx)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="區域重新翻譯失敗，請重新嘗試或聯絡系統管理員。")}), 500
 
     if merged_source_text:
         job_glossary.write_editor_required_glossary_hits(
@@ -995,7 +996,8 @@ def retranslate_region(job_id: str):
     try:
         edited_pdf = ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     except Exception as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 500
+        diagnostics.log_exception(logger, logging.ERROR, "editor_operation_failed", exc, component="editor.api", stage="operation", job_id=job_id)
+        return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="操作失敗，請重新嘗試或聯絡系統管理員。")}), 500
     jobs.notify_jobs_update()
     return jsonify(
         {

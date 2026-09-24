@@ -95,6 +95,43 @@ def test_record_system_error_persists_only_safe_diagnostic_summary(diagnostics_a
     assert "traceback" not in serialized
 
 
+def test_record_system_error_logs_sanitized_exception_message_only_to_application_log(
+    diagnostics_app, caplog
+):
+    caplog.set_level("ERROR", logger="app.services.audit_service")
+
+    with diagnostics_app.app_context():
+        assert audit_service.record_system_error(
+            "realtime.translate",
+            "Realtime translate failed",
+            job_id="d" * 32,
+            exc=RuntimeError(
+                "request timed out token=secret url=https://api.example/v1/chat/completions?api_key=secret"
+            ),
+            detail={
+                "stage": "translate",
+                "external_service": "openai",
+                "deployment": "gpt-4o-mini",
+            },
+        ) is True
+
+    log_text = caplog.text
+    assert "error_message=" in log_text
+    assert "request timed out" in log_text
+    assert "/v1/chat/completions" in log_text
+    assert "api.example" not in log_text
+    assert "token=secret" not in log_text
+    assert "api_key=secret" not in log_text
+
+    with job_store.session_scope() as session:
+        row = session.query(job_store.SystemErrorLogRecord).one()
+
+    payload = json.loads(row.detail_json or "{}")
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert "request timed out" not in serialized
+    assert "secret" not in serialized
+
+
 def test_record_system_error_uses_minimum_safe_summary_when_builder_fails(diagnostics_app, monkeypatch):
     def fail_builder(**_kwargs):
         raise RuntimeError("diagnostics token=secret")
@@ -175,5 +212,5 @@ def test_external_failure_detail_normalizes_provider_status_without_raw_content(
 def test_user_job_failure_message_exposes_only_generic_message_and_job_id():
     message = external_failures.user_job_failure_message("job-123")
 
-    assert message == "Job failed. Please retry or contact an administrator (Job ID: job-123)."
+    assert message == "任務失敗，請重新嘗試或聯絡系統管理員（Job ID：job-123）。"
     assert "provider" not in message

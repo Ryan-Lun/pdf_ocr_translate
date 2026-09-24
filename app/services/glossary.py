@@ -22,7 +22,7 @@ from xml.etree import ElementTree as ET
 
 from lang_utils import normalize_lang_code
 
-from . import job_store, state
+from . import diagnostics, job_store, state
 
 logger = logging.getLogger(__name__)
 
@@ -2316,7 +2316,7 @@ def current_department_glossary_context(
             else _get_department_glossary_library(int(library_id))
         )
     except RuntimeError as exc:
-        logger.debug("Department Glossary context metadata unavailable: %s", exc)
+        diagnostics.log_exception(logger, logging.DEBUG, "glossary_context_metadata_unavailable", exc, component="glossary.context", stage="metadata")
         return context
     context.update(
         {
@@ -2406,7 +2406,7 @@ def write_department_glossary_context_artifact(
         try:
             job_store.register_artifact(job_id, "glossary_context", filename)
         except RuntimeError as exc:
-            logger.debug("Unable to register glossary context artifact: %s", exc)
+            diagnostics.log_exception(logger, logging.DEBUG, "glossary_context_artifact_register_failed", exc, component="glossary.context", stage="artifact_register")
     return path
 
 
@@ -2464,7 +2464,7 @@ def department_glossary_context_config_from_artifact(
     try:
         context = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        logger.debug("Unable to read Department Glossary context artifact: %s", exc)
+        diagnostics.log_exception(logger, logging.DEBUG, "glossary_context_artifact_read_failed", exc, component="glossary.context", stage="artifact_read")
         return {}
     if not isinstance(context, dict):
         return {}
@@ -2969,7 +2969,7 @@ def apply_glossary(
     if hits:
         preview = ", ".join([f"{src}->{dst}" for src, dst in hits[:6]])
         more = f" (+{len(hits) - 6})" if len(hits) > 6 else ""
-        print(f"[GLOSSARY] hits={len(hits)} {preview}{more}")
+        logger.debug("glossary_hits count=%s preview=%s", len(hits), diagnostics.sanitize_message(f"{preview}{more}"))
     return out
 
 
@@ -3251,7 +3251,7 @@ def apply_required_glossary_terms(
     if hits:
         preview = ", ".join([f"{src}->{dst}" for src, dst in hits[:6]])
         more = f" (+{len(hits) - 6})" if len(hits) > 6 else ""
-        print(f"[GLOSSARY] required_hits={len(hits)} {preview}{more}")
+        logger.debug("glossary_required_hits count=%s preview=%s", len(hits), diagnostics.sanitize_message(f"{preview}{more}"))
     return GlossaryApplication(
         text="".join(out_parts),
         required_terms=tuple(required_terms),
@@ -3301,7 +3301,7 @@ def apply_glossary_with_protection(
     if hits:
         preview = ", ".join([f"{src}->{dst}" for src, dst in hits[:6]])
         more = f" (+{len(hits) - 6})" if len(hits) > 6 else ""
-        print(f"[GLOSSARY] protected_hits={len(hits)} {preview}{more}")
+        logger.debug("glossary_protected_hits count=%s preview=%s", len(hits), diagnostics.sanitize_message(f"{preview}{more}"))
     return "".join(out_parts)
 
 

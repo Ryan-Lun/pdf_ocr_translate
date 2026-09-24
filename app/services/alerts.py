@@ -145,20 +145,20 @@ def send_teams_alert(
         status_code = int(getattr(response, "status_code", 0) or 0)
         if 200 <= status_code <= 299:
             return AlertResult(sent=True, status_code=status_code)
-        logger.warning("teams_alert_delivery_failed status_code=%s", status_code)
+        logger.warning("teams_alert_delivery_failed %s", diagnostics.format_logfmt(dict(summary, component="teams.alert", stage="delivery", failure_kind="delivery_failed", status_code=status_code)))
         return AlertResult(
             sent=False,
             reason="delivery_failed",
             status_code=status_code,
         )
     except requests.exceptions.Timeout:
-        logger.warning("teams_alert_delivery_failed failure_kind=timeout")
+        logger.warning("teams_alert_delivery_failed %s", diagnostics.format_logfmt(dict(summary, component="teams.alert", stage="delivery", failure_kind="timeout")))
         return AlertResult(sent=False, reason="timeout")
     except requests.exceptions.RequestException:
-        logger.warning("teams_alert_delivery_failed failure_kind=connection_failed")
+        logger.warning("teams_alert_delivery_failed %s", diagnostics.format_logfmt(dict(summary, component="teams.alert", stage="delivery", failure_kind="connection_failed")))
         return AlertResult(sent=False, reason="request_failed")
     except Exception:
-        logger.warning("teams_alert_delivery_failed failure_kind=unknown")
+        logger.warning("teams_alert_delivery_failed %s", diagnostics.format_logfmt(dict(summary, component="teams.alert", stage="delivery", failure_kind="unknown")))
         return AlertResult(sent=False, reason="delivery_failed")
 
 

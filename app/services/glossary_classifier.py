@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 
-from . import openai_config, state
+from . import diagnostics, openai_config, state
 
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ def _fallback_result() -> dict[str, str | None]:
         "classification_status": CLASSIFICATION_STATUS_FAILED,
         "suggested_validation_type": None,
         "classification_reason": "Azure glossary classification unavailable; lexical-required fallback applied.",
-        "classifier_model": state.DOC_TRANSLATE_MODEL,
+        "classifier_model": state.LOCAL_WORD_MODEL,
     }
 
 
@@ -108,7 +108,7 @@ def _parse_result(raw_content: str, *, target_term: str) -> dict[str, object] | 
         "classification_status": CLASSIFICATION_STATUS_SUCCEEDED,
         "suggested_validation_type": suggested_type,
         "classification_reason": reason,
-        "classifier_model": state.DOC_TRANSLATE_MODEL,
+        "classifier_model": state.LOCAL_WORD_MODEL,
     }
     if variants:
         result["suggested_variants"] = variants
@@ -126,7 +126,7 @@ def classify_single_entry(
     client_factory: Callable[[], object] | None = None,
 ) -> dict[str, str | None]:
     """Return an allowlisted Azure classification or the safe lexical fallback."""
-    if not state.OPENAI_API_KEY or not state.AZURE_BASE_URL or not state.DOC_TRANSLATE_MODEL:
+    if not state.OPENAI_API_KEY or not state.AZURE_BASE_URL or not state.LOCAL_WORD_MODEL:
         return _fallback_result()
 
     request_payload = {
@@ -143,7 +143,7 @@ def classify_single_entry(
             if client is None:
                 client = client_factory() if client_factory is not None else openai_config.create_sync_client()
             response = client.chat.completions.create(
-                model=state.DOC_TRANSLATE_MODEL,
+                model=state.LOCAL_WORD_MODEL,
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": json.dumps(request_payload, ensure_ascii=False)},
@@ -155,9 +155,5 @@ def classify_single_entry(
                 return parsed
             raise ValueError("Classifier response did not match the approved schema.")
         except Exception as exc:  # The caller receives a deterministic fallback.
-            logger.warning(
-                "Glossary classification attempt failed attempt=%s error_type=%s",
-                attempt,
-                exc.__class__.__name__,
-            )
+            diagnostics.log_exception(logger, logging.WARNING, "glossary_classification_attempt_failed", exc, component="glossary.classifier", stage="classify", attempt=attempt, external_service="openai", model=state.LOCAL_WORD_MODEL)
     return _fallback_result()

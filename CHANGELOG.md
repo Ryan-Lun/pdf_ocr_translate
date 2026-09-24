@@ -18,6 +18,22 @@
 - Migration 或人工操作注意事項
 - 人工驗收結果
 
+## 0.11.3 - 2026-09-24
+
+### Changed
+
+- 統一 application log 的例外紀錄格式，補上 component、stage、failure kind、error context 與清洗後的 error message。
+- OCR、PP-Structure、Word、PDF、Batch、Worker、Startup warmup、Glossary classifier 與 Teams delivery 改用一致的安全診斷欄位。
+- API 未預期例外改回傳安全的一般錯誤訊息；timeout、HTTP 與連線錯誤保留清洗後的可操作訊息。
+- Glossary classification preview 的例外內容寫入資料庫前會先清洗，並移除 service 內未經 logging 管理的 debug print。
+- 修正 OCR pipeline 接入統一診斷 logger 時遺漏 diagnostics import 的執行錯誤。
+
+### Validation
+
+- 安全診斷、Teams Alert、API timeout 回歸測試：40 passed。
+- `compileall` 與 `git diff --check` 通過。
+- 其他既有測試仍有 DB session、Glossary model contract 與 classifier model expectation 等基線問題，未歸因於本次 log 統一調整。
+
 ## 0.11.2 - 2026-09-24
 
 ### Changed

@@ -11,7 +11,7 @@ from typing import Callable
 import fitz
 import requests
 
-from . import state
+from . import diagnostics, state
 
 logger = logging.getLogger(__name__)
 PP_STRUCTURE_MAX_RETRIES = 3
@@ -68,7 +68,7 @@ def _request_layout_parsing(
             response.raise_for_status()
             return response.json()
         except Exception as exc:
-            logger.warning("PP structure attempt failed attempt=%s error=%s", attempt + 1, exc)
+            diagnostics.log_exception(logger, logging.WARNING, "pp_structure_attempt_failed", exc, component="pp_structure", stage="request", attempt=attempt + 1)
             error_detail = _format_pp_structure_error(exc)
             page_prefix = f"第 {page_number} 頁" if page_number is not None else ""
             if failure_counter is not None:

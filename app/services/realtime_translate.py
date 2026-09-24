@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from . import (
     audit_service,
+    diagnostics,
     batch,
     external_failures,
     jobs,
@@ -842,7 +843,7 @@ def run_realtime_translate_job(
         )
         return True
     except Exception as exc:
-        logger.error("Realtime translate failed job_id=%s", job_id)
+        diagnostics.log_exception(logger, logging.ERROR, "realtime_translate_failed", exc, component="realtime.translate", stage="translate", job_id=job_id)
         jobs.write_batch_status(job_dir, "failed", **status_meta, error=external_failures.user_job_failure_message(job_id, exc=exc))
         now_ts = time.time()
         jobs.fail_job(

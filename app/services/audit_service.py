@@ -109,7 +109,23 @@ def record_system_error(
         )
     error_type = str(payload.get("error_type") or "")
     cleaned_message = diagnostics.sanitize_message(message) or "System error"
-    logger.error("system_error %s", diagnostics.format_logfmt(payload))
+    log_detail = diagnostics.format_logfmt(payload)
+    exception_context, exception_message = diagnostics.split_exception_message(exc) if exc is not None else ("", "")
+    if exception_context:
+        logger.error(
+            "system_error %s error_context=%s error_message=%s",
+            log_detail,
+            diagnostics.format_logfmt_value(exception_context),
+            diagnostics.format_logfmt_value(exception_message),
+        )
+    elif exception_message:
+        logger.error(
+            "system_error %s error_message=%s",
+            log_detail,
+            diagnostics.format_logfmt_value(exception_message),
+        )
+    else:
+        logger.error("system_error %s", log_detail)
     request_path = _request_path(include_query=False)
     remote_addr = _remote_addr()
 
@@ -467,6 +483,6 @@ def _fallback_log_dir() -> Path:
 
 def _logger_exception(message: str) -> None:
     if has_app_context():
-        current_app.logger.exception(message)
+        current_app.logger.error("audit_fallback_failed event=%s", diagnostics.sanitize_message(message))
         return
-    logging.getLogger(__name__).exception(message)
+    logging.getLogger(__name__).error("audit_fallback_failed event=%s", diagnostics.sanitize_message(message))

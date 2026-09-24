@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -112,6 +113,65 @@ def format_logfmt(summary: Mapping[str, Any]) -> str:
         for field in SAFE_DIAGNOSTIC_FIELDS
         if field in summary
     )
+
+
+def format_logfmt_value(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def split_exception_message(value: object) -> tuple[str, str]:
+    """Separate a user-facing retry wrapper from its underlying failure detail."""
+    text = sanitize_message(value)
+    if not text:
+        return "", ""
+
+    match = re.match(
+        r"^(.*?)\s*[：:]\s*(.*?)\s*請向系統管理員回報此問題。?\s*$",
+        text,
+    )
+    if not match:
+        return "", text
+    return match.group(1).strip(), match.group(2).strip()
+
+
+
+def safe_api_error(exc: Exception, *, fallback: str) -> str:
+    """Expose only sanitized, actionable transport errors to API clients."""
+    message = sanitize_message(exc)
+    lowered = message.lower()
+    if message and (
+        lowered.startswith("request timed out")
+        or lowered.startswith("http ")
+        or "connection failed" in lowered
+        or "connection refused" in lowered
+    ):
+        return message
+    return fallback
+
+
+def log_exception(
+    logger: logging.Logger,
+    level: int,
+    event: str,
+    exc: Exception,
+    **fields: object,
+) -> None:
+    """Write a sanitized, consistently structured application log entry."""
+    context, message = split_exception_message(exc)
+    values: dict[str, object] = {
+        key: value
+        for key, value in fields.items()
+        if value is not None and str(value).strip()
+    }
+    if context:
+        values["error_context"] = context
+    if message:
+        values["error_message"] = message
+    rendered = " ".join(
+        f"{key}={format_logfmt_value(value)}"
+        for key, value in values.items()
+    )
+    logger.log(level, "%s%s", _clean_text(event) or "exception", f" {rendered}" if rendered else "")
 
 
 def sanitize_message(value: object, *, maximum_length: int = _MAX_DETAIL_LENGTH) -> str:

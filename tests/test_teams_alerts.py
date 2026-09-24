@@ -348,7 +348,9 @@ def test_teams_alert_logs_warning_and_does_not_raise_on_delivery_failure(monkeyp
 
     assert result.sent is False
     assert result.reason == "delivery_failed"
-    assert warnings[0][0] == "teams_alert_delivery_failed failure_kind=unknown"
+    assert warnings[0][0] == "teams_alert_delivery_failed %s"
+    assert "component=\"teams.alert\"" in warnings[0][1][0]
+    assert "failure_kind=\"unknown\"" in warnings[0][1][0]
 
 
 def test_teams_alert_logs_warning_and_does_not_raise_on_non_2xx(monkeypatch):
@@ -371,8 +373,8 @@ def test_teams_alert_logs_warning_and_does_not_raise_on_non_2xx(monkeypatch):
     assert result.sent is False
     assert result.reason == "delivery_failed"
     assert result.status_code == 500
-    assert warnings[0][0] == "teams_alert_delivery_failed status_code=%s"
-    assert warnings[0][1] == (500,)
+    assert warnings[0][0] == "teams_alert_delivery_failed %s"
+    assert "status_code=500" in warnings[0][1][0]
 
 
 def test_startup_warns_when_teams_alert_enabled_without_webhook(monkeypatch):
