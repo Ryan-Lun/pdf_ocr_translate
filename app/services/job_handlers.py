@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import (
+    audit_service,
     batch,
     doc_workspace,
     glossary,
@@ -228,6 +229,22 @@ class GlossaryClassificationJobHandler:
                 completed_at=job_store.utcnow(),
             )
             return
+        fallback_count = int(latest["counts"].get("fallback") or 0)
+        if fallback_count:
+            audit_service.record_system_error(
+                "glossary.classification",
+                "Glossary classification retries exhausted; lexical fallback applied.",
+                detail={
+                    "stage": "glossary_classification",
+                    "job_type": self.job_type,
+                    "failure_kind": "classifier_retry_exhausted",
+                    "component": "glossary.classification",
+                    "preview_id": preview_id,
+                    "library_id": latest["library_id"],
+                    "fallback_count": fallback_count,
+                },
+                job_id=context.job_id,
+            )
         job_store.update_job(
             context.job_id,
             status="completed",

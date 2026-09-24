@@ -31,6 +31,9 @@ SAFE_DETAIL_FIELDS = (
     "provider",
     "model",
     "component",
+    "preview_id",
+    "library_id",
+    "fallback_count",
 )
 
 

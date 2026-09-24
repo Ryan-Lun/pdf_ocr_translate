@@ -18,6 +18,23 @@
 - Migration 或人工操作注意事項
 - 人工驗收結果
 
+## 0.11.1 - 2026-09-24
+
+### Added
+
+- Glossary Classification Preview 發生 classifier fallback 時，背景 job 會彙總為一筆安全的 System Error 與 Teams Alert，包含 Preview、部門詞彙庫與 fallback 筆數。
+
+### Changed
+
+- Teams Alert payload 白名單新增 `preview_id`、`library_id` 與 `fallback_count`；不會傳送 prompt、憑證或 provider 原始回應。
+- 分類 fallback 後的 Preview 仍可人工審核與套用，單筆失敗不會逐列發送警報。
+
+### Validation
+
+- 已執行 Glossary classifier、Preview、typed validation、詞形變體與 Translation Memory 邊界回歸測試，結果為 23 passed。
+- 已執行 `PYTHONPATH=. .venv/bin/pytest -q tests`，結果為 713 passed、16 failed。失敗集中於既有 route/auth、OCR warning、Glossary traceability 與 CLI fixture，未涉及本次變更檔案。
+- 直接執行 repository root 的 `pytest -q` 會誤收集 PaddleX 範例，受缺少 optional dependencies 影響，未作為本專案回歸結果。
+
 ## 0.11.0 - 2026-09-23
 
 ### Added
