@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import inspect
 
 import pytest
@@ -386,6 +387,162 @@ def test_realtime_translate_item_retries_missing_required_glossary_term(tmp_path
     assert custom_id == "p0000-l0000"
     assert translated == "Appearance"
     assert calls["count"] == 2
+
+
+
+
+def test_realtime_chunk_accepts_partial_delimiter_response(tmp_path, monkeypatch):
+    async def fake_acquire_async(model_name, estimated_tokens):
+        return None
+
+    async def fake_sleep(seconds):
+        return None
+
+    class _RawResponse:
+        headers = {}
+
+        def parse(self):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="<<<p0000-c0001>>>\nMerged translation"
+                        )
+                    )
+                ]
+            )
+
+    class _WithRawResponse:
+        async def create(self, **kwargs):
+            return _RawResponse()
+
+    class _Completions:
+        with_raw_response = _WithRawResponse()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    calls: list[str] = []
+
+    async def fake_translate_item(client, **kwargs):
+        custom_id = kwargs["item"]["custom_id"]
+        calls.append(custom_id)
+        return custom_id, f"Translation for {custom_id}"
+
+    monkeypatch.setattr(
+        realtime_translate.rate_limiter.REALTIME_RATE_LIMITER,
+        "acquire_async",
+        fake_acquire_async,
+    )
+    monkeypatch.setattr(
+        realtime_translate.rate_limiter.REALTIME_RATE_LIMITER,
+        "update_from_headers",
+        lambda model_name, headers: None,
+    )
+    monkeypatch.setattr(realtime_translate.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(realtime_translate, "_translate_item", fake_translate_item)
+
+    items = [
+        {
+            "custom_id": "p0000-c0001",
+            "body": {"messages": [{"content": "base"}, {"content": "first segment"}]},
+        },
+        {
+            "custom_id": "p0000-c0002",
+            "body": {"messages": [{"content": "base"}, {"content": "second segment"}]},
+        },
+    ]
+
+    translations = __import__("asyncio").run(
+        realtime_translate._translate_chunk(
+            _Client(),
+            job_dir=tmp_path,
+            chunk_label="chunk_0001",
+            items=items,
+            model_name="fake-model",
+            request_delay=0,
+            max_retries=1,
+        )
+    )
+
+    assert translations == {"p0000-c0001": "Merged translation"}
+    assert calls == []
+    assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "accepted"
+
+def test_realtime_chunk_accepts_safe_overlap_merge(tmp_path, monkeypatch):
+    async def fake_acquire_async(model_name, estimated_tokens):
+        return None
+
+    async def fake_sleep(seconds):
+        return None
+
+    class _RawResponse:
+        headers = {}
+
+        def parse(self):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="<<<p0003-c0013>>>\nMerged translation"
+                        )
+                    )
+                ]
+            )
+
+    class _WithRawResponse:
+        async def create(self, **kwargs):
+            return _RawResponse()
+
+    class _Completions:
+        with_raw_response = _WithRawResponse()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    monkeypatch.setattr(
+        realtime_translate.rate_limiter.REALTIME_RATE_LIMITER,
+        "acquire_async",
+        fake_acquire_async,
+    )
+    monkeypatch.setattr(
+        realtime_translate.rate_limiter.REALTIME_RATE_LIMITER,
+        "update_from_headers",
+        lambda model_name, headers: None,
+    )
+    monkeypatch.setattr(realtime_translate.asyncio, "sleep", fake_sleep)
+
+    items = [
+        {
+            "custom_id": "p0003-c0013",
+            "body": {"messages": [{"content": "base"}, {"content": "共同內容"}]},
+        },
+        {
+            "custom_id": "p0003-b0007",
+            "body": {"messages": [{"content": "base"}, {"content": "共同內容後續"}]},
+        },
+    ]
+
+    translations = __import__("asyncio").run(
+        realtime_translate._translate_chunk(
+            _Client(),
+            job_dir=tmp_path,
+            chunk_label="chunk_0001",
+            items=items,
+            model_name="fake-model",
+            request_delay=0,
+            max_retries=1,
+        )
+    )
+
+    assert translations == {"p0003-c0013": "Merged translation"}
+    assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "accepted"
 
 
 def test_extract_merge_notice_candidates_from_missing_delimiter():

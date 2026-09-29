@@ -316,6 +316,39 @@ def _extract_merge_notice_candidates(output: str, items: list[dict[str, Any]]) -
     return candidates
 
 
+
+
+
+def _parse_partial_translation_chunk_output(
+    output: str,
+    expected_ids: list[str],
+    required_terms_by_id: dict[str, batch.glossary.RequiredTermContext] | None = None,
+) -> dict[str, str] | None:
+    required_terms_by_id = required_terms_by_id or {}
+    _, segments = _extract_chunk_segments(output, required_terms_by_id)
+    found_ids = [custom_id for custom_id, _ in segments]
+    expected_positions = {custom_id: index for index, custom_id in enumerate(expected_ids)}
+    if (
+        not segments
+        or len(found_ids) != len(set(found_ids))
+        or any(custom_id not in expected_positions for custom_id in found_ids)
+        or found_ids != sorted(found_ids, key=expected_positions.__getitem__)
+    ):
+        return None
+
+    translations: dict[str, str] = {}
+    for custom_id, text in segments:
+        if not text:
+            return None
+        missing_terms = batch.glossary.find_missing_required_glossary_terms(
+            text,
+            required_terms_by_id.get(custom_id),
+        )
+        if missing_terms:
+            return None
+        translations[custom_id] = text
+    return translations
+
 def _record_merge_notice_candidates(
     *,
     job_dir: Path,
@@ -323,16 +356,19 @@ def _record_merge_notice_candidates(
     items: list[dict[str, Any]],
     output: str,
     error: str,
+    status: str = "pending",
 ) -> None:
     for notice in _extract_merge_notice_candidates(output, items):
         jobs.upsert_merge_notice(
             job_dir,
             {
                 **notice,
+                "status": status,
                 "chunk_label": chunk_label,
                 "error": str(error or ""),
             },
         )
+
 
 
 def _build_chunk_prompt(*, system_prompt: str) -> str:
@@ -668,6 +704,27 @@ async def _translate_chunk(
                 warning_callback(f"第 {attempt + 1} 次 PDF 原版面翻譯批次區塊請求失敗：{error_detail}")
             if attempt == retry_count - 1:
                 if last_content:
+                    notices = _extract_merge_notice_candidates(last_content, items)
+                    recovered = _parse_partial_translation_chunk_output(
+                        last_content,
+                        expected_ids,
+                        required_terms_by_id,
+                    )
+                    if notices and recovered:
+                        _record_merge_notice_candidates(
+                            job_dir=job_dir,
+                            chunk_label=chunk_label,
+                            items=items,
+                            output=last_content,
+                            error=error_detail,
+                            status="accepted",
+                        )
+                        _record_chunk_parsed(
+                            job_dir=job_dir,
+                            chunk_label=chunk_label,
+                            translations=recovered,
+                        )
+                        return recovered
                     _record_merge_notice_candidates(
                         job_dir=job_dir,
                         chunk_label=chunk_label,
