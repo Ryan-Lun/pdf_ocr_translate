@@ -1334,6 +1334,31 @@ def ensure_docx_source(source_path: Path, converted_path: Path | None = None) ->
     raise RuntimeError(f"Unable to convert .doc to .docx: {message}")
 
 
+def _textbox_paragraphs_from_parts(parts: Iterable[Any]) -> list[Paragraph]:
+    paragraphs: list[Paragraph] = []
+    seen_parts: set[str] = set()
+    seen_paragraphs: set[int] = set()
+    for part in parts:
+        part_name = str(getattr(part, "partname", "") or id(part))
+        if part_name in seen_parts:
+            continue
+        seen_parts.add(part_name)
+        root = getattr(part, "element", None)
+        if root is None:
+            continue
+        try:
+            paragraph_elements = root.xpath(".//w:txbxContent//w:p")
+        except Exception:
+            continue
+        for paragraph_element in paragraph_elements:
+            paragraph_id = id(paragraph_element)
+            if paragraph_id in seen_paragraphs:
+                continue
+            seen_paragraphs.add(paragraph_id)
+            paragraphs.append(Paragraph(paragraph_element, part))
+    return paragraphs
+
+
 def _paragraph_location_map(doc: Document) -> dict[int, str]:
     locations: dict[int, str] = {}
 
@@ -1352,13 +1377,16 @@ def _paragraph_location_map(doc: Document) -> dict[int, str]:
 
     remember(doc.paragraphs, "body")
     remember(table_paragraphs(doc.tables), "table")
+    remember(_textbox_paragraphs_from_parts((doc.part,)), "textbox")
     for section in doc.sections:
         for header in (section.header, section.first_page_header, section.even_page_header):
             remember(header.paragraphs, "header")
             remember(table_paragraphs(header.tables), "header_table")
+            remember(_textbox_paragraphs_from_parts((header.part,)), "header_textbox")
         for footer in (section.footer, section.first_page_footer, section.even_page_footer):
             remember(footer.paragraphs, "footer")
             remember(table_paragraphs(footer.tables), "footer_table")
+            remember(_textbox_paragraphs_from_parts((footer.part,)), "footer_textbox")
     return locations
 
 
@@ -1796,6 +1824,27 @@ class EnhancedWordTranslator:
         for run in paragraph.runs:
             run.font.size = size
 
+    def enable_textbox_fit(self, paragraph: Paragraph) -> None:
+        """Fit bilingual text within the existing shape without moving neighboring shapes."""
+        for ancestor in paragraph._p.iterancestors():
+            for body_properties in ancestor.iter():
+                if str(body_properties.tag).rsplit("}", 1)[-1] != "bodyPr":
+                    continue
+                for child in list(body_properties):
+                    if str(child.tag).rsplit("}", 1)[-1] in {
+                        "noAutofit",
+                        "spAutoFit",
+                        "noAutofit",
+                        "prstTxWarp",
+                    }:
+                        body_properties.remove(child)
+                if not any(
+                    str(child.tag).rsplit("}", 1)[-1] == "noAutofit"
+                    for child in body_properties
+                ):
+                    body_properties.append(OxmlElement("a:noAutofit"))
+                return
+
     def insert_paragraph_after(self, paragraph: Paragraph, new_text: str, *, compact_spacing: bool = False) -> Paragraph:
         new_paragraph_element = OxmlElement("w:p")
         paragraph._p.addnext(new_paragraph_element)
@@ -1841,6 +1890,7 @@ class EnhancedWordTranslator:
         translation_font_size_pt: float | None = None,
     ) -> None:
         if layout_mode == WORD_LAYOUT_BILINGUAL_BELOW:
+            # self.enable_textbox_fit(paragraph)
             inserted_paragraph = self.insert_paragraph_after(
                 paragraph,
                 prefixed_translated_text,
@@ -1930,12 +1980,22 @@ class EnhancedWordTranslator:
                 append_table_paragraphs(table)
 
         for section in doc.sections:
+            header_footer_parts = (
+                section.header.part,
+                section.first_page_header.part,
+                section.even_page_header.part,
+                section.footer.part,
+                section.first_page_footer.part,
+                section.even_page_footer.part,
+            )
             append_part(section.header)
             append_part(section.first_page_header)
             append_part(section.even_page_header)
             append_part(section.footer)
             append_part(section.first_page_footer)
             append_part(section.even_page_footer)
+            for paragraph in _textbox_paragraphs_from_parts(header_footer_parts):
+                append_once(paragraph)
         return paragraphs
 
     def get_all_paragraphs(
@@ -1949,6 +2009,7 @@ class EnhancedWordTranslator:
                 doc,
                 excluded_table_indices=excluded_table_indices,
             ),
+            *_textbox_paragraphs_from_parts((doc.part,)),
             *self.get_header_footer_paragraphs(doc),
         ]
 
@@ -1971,6 +2032,7 @@ class EnhancedWordTranslator:
                 )
             return [
                 *list(doc.paragraphs),
+                *_textbox_paragraphs_from_parts((doc.part,)),
                 *self.get_header_footer_paragraphs(doc),
             ]
         if translate_tables:

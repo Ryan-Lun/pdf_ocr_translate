@@ -7,6 +7,8 @@ import uuid
 from pathlib import Path
 from zipfile import ZipFile
 
+from lxml import etree
+
 import docx
 import pytest
 from docx.enum.style import WD_STYLE_TYPE
@@ -14,6 +16,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, Twips
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 from app.services import external_failures, glossary, job_store, jobs, state, translation_memory, translation_post_edit
 from app.services.word_translate import (
@@ -143,6 +146,90 @@ async def _consume_translation(
     ):
         pass
 
+
+def _append_textbox_paragraph(document: docx.Document, text: str) -> None:
+    host_paragraph = document.add_paragraph()
+    pict = OxmlElement("w:pict")
+    shape = etree.Element("{urn:schemas-microsoft-com:vml}shape")
+    textbox = etree.Element("{urn:schemas-microsoft-com:vml}textbox")
+    textbox_content = OxmlElement("w:txbxContent")
+    textbox_paragraph = OxmlElement("w:p")
+    textbox_run = OxmlElement("w:r")
+    textbox_text = OxmlElement("w:t")
+    textbox_text.text = text
+    textbox_run.append(textbox_text)
+    textbox_paragraph.append(textbox_run)
+    textbox_content.append(textbox_paragraph)
+    textbox.append(textbox_content)
+    shape.append(textbox)
+    pict.append(shape)
+    host_paragraph._p.append(pict)
+
+
+def _textbox_texts(path: Path) -> list[str]:
+    namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with ZipFile(path) as document_zip:
+        root = etree.fromstring(document_zip.read("word/document.xml"))
+    return [
+        "".join(node.xpath(".//w:t/text()", namespaces=namespace)).strip()
+        for node in root.xpath(".//w:txbxContent", namespaces=namespace)
+    ]
+
+
+
+def test_textbox_bilingual_writeback_fits_shape_text():
+    document = docx.Document()
+    shape = etree.Element("{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}wsp")
+    textbox = etree.Element("{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}txbx")
+    textbox_content = OxmlElement("w:txbxContent")
+    paragraph_element = OxmlElement("w:p")
+    paragraph_element.append(OxmlElement("w:r"))
+    textbox_content.append(paragraph_element)
+    textbox.append(textbox_content)
+    body_properties = etree.Element(
+        "{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}bodyPr"
+    )
+    body_properties.append(
+        etree.Element("{http://schemas.openxmlformats.org/drawingml/2006/main}noAutofit")
+    )
+    shape.append(textbox)
+    shape.append(body_properties)
+    document.element.body.append(shape)
+
+    paragraph = Paragraph(paragraph_element, document.part)
+    translator = EnhancedWordTranslator(post_edit_enabled=False)
+    translator.enable_textbox_fit(paragraph)
+
+    assert [child.tag.rsplit("}", 1)[-1] for child in body_properties] == ["noAutofit"]
+
+
+def test_word_translation_translates_textbox_content(tmp_path, monkeypatch):
+    monkeypatch.setattr(state, "TRANSLATION_MEMORY_ENABLED", False)
+    monkeypatch.setattr(
+        "app.services.word_translate.glossary.load_combined_glossary",
+        lambda: [],
+    )
+    source_path = tmp_path / "textbox_source.docx"
+    output_path = tmp_path / "textbox_output.docx"
+    source_document = docx.Document()
+    _append_textbox_paragraph(source_document, "\u5716\u5f62\u5167\u6587\u5b57")
+    source_document.save(source_path)
+
+    translator = EnhancedWordTranslator(
+        client=_client_returning_translations(["Text inside shape"]),
+        post_edit_enabled=False,
+    )
+
+    asyncio.run(
+        _consume_translation(
+            translator,
+            source_path,
+            output_path,
+            source_language="zh",
+        )
+    )
+
+    assert _textbox_texts(output_path) == ["Text inside shape"]
 
 def test_word_translation_lifecycle_records_discarded_item_reason(tmp_path):
     _write_word_translation_lifecycle_artifact(
