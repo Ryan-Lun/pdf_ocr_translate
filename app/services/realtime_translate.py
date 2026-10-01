@@ -327,6 +327,8 @@ def _extract_merge_notice_candidates(output: str, items: list[dict[str, Any]]) -
                 "primary_kind": anchor_meta["kind"],
                 "secondary_kind": missing_meta["kind"],
                 "source_text": "\n".join(text for text in source_parts if text),
+                "primary_source_text": str(anchor_meta.get("source_text") or "").strip(),
+                "secondary_source_text": str(missing_meta.get("source_text") or "").strip(),
                 "suggested_translation": anchor_text,
                 "risk_reason": "missing_expected_segment_ids",
             }

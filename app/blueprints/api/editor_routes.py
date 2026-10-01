@@ -171,9 +171,29 @@ def update_merge_notice(job_id: str, notice_id: str):
         abort(404)
     payload = request.get_json(force=True) or {}
     status = str(payload.get("status") or "").strip().lower()
-    updated = jobs.update_merge_notice_status(job_dir, notice_id, status)
+    decision = str(payload.get("decision") or "").strip() or None
+    manual_translation = payload.get("manual_translation", payload.get("translation"))
+    if manual_translation is not None:
+        manual_translation = str(manual_translation).strip()
+    if status == "accepted" and not manual_translation:
+        notice = next(
+            (item for item in jobs.load_merge_notices(job_dir) if item.get("notice_id") == notice_id),
+            None,
+        )
+        manual_translation = str((notice or {}).get("suggested_translation") or "").strip() or None
+    if status == "accepted" and not manual_translation:
+        return jsonify({"ok": False, "error": "接受合併前必須提供譯文。"}), 400
+    reviewer_work_id, reviewer_name = _current_editor_identity()
+    updated = jobs.update_merge_notice_status(
+        job_dir,
+        notice_id,
+        status,
+        decision=decision,
+        manual_translation=manual_translation,
+        reviewer={"work_id": reviewer_work_id, "display_name": reviewer_name},
+    )
     if updated is None:
-        return jsonify({"ok": False, "error": "Merge notice not found or invalid status."}), 400
+        return jsonify({"ok": False, "error": "找不到合併候選或狀態不合法。"}), 400
     return jsonify({"ok": True, "notice": updated})
 
 

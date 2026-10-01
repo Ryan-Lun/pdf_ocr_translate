@@ -1552,7 +1552,15 @@ def upsert_merge_notice(job_dir_path: Path, notice: dict[str, Any]) -> dict[str,
     return payload
 
 
-def update_merge_notice_status(job_dir_path: Path, notice_id: str, status: str) -> dict[str, Any] | None:
+def update_merge_notice_status(
+    job_dir_path: Path,
+    notice_id: str,
+    status: str,
+    *,
+    decision: str | None = None,
+    manual_translation: str | None = None,
+    reviewer: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     normalized_notice_id = str(notice_id or "").strip()
     normalized_status = str(status or "").strip().lower()
     if not normalized_notice_id or normalized_status not in {"pending", "accepted", "rejected"}:
@@ -1564,6 +1572,18 @@ def update_merge_notice_status(job_dir_path: Path, notice_id: str, status: str) 
         updated = dict(notice)
         updated["status"] = normalized_status
         updated["updated_at"] = time.time()
+        if normalized_status == "accepted":
+            updated["decision"] = str(decision or "accept_merge").strip() or "accept_merge"
+            if manual_translation is not None:
+                updated["manual_translation"] = str(manual_translation).strip()
+        elif normalized_status == "rejected":
+            updated["decision"] = str(decision or "retranslate_segments").strip() or "retranslate_segments"
+        if reviewer:
+            updated["reviewer"] = {
+                "work_id": str(reviewer.get("work_id") or "").strip(),
+                "display_name": str(reviewer.get("display_name") or "").strip(),
+            }
+        updated["reviewed_at"] = datetime.now(timezone.utc).isoformat()
         notices[idx] = updated
         write_merge_notices(job_dir_path, notices)
         return updated

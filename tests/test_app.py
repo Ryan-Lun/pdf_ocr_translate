@@ -511,6 +511,8 @@ def test_editor_page_shows_template_entry(client, tmp_path, monkeypatch):
     body = resp.get_data(as_text=True)
     assert "templateManagerBtn" in body
     assert "templateManagerModal" in body
+    assert "sidebarConsistencySection" in body
+    assert "mergeNoticeList" in body
 
 
 def test_apply_document_template_to_job(client, tmp_path, monkeypatch):
@@ -2060,14 +2062,33 @@ def test_update_merge_notice_status(client, tmp_path, monkeypatch):
 
     resp = client.post(
         f"/api/job/{job_id}/merge-notices/p0001-l0001__p0001-l0002",
-        json={"status": "accepted"},
+        json={
+            "status": "accepted",
+            "decision": "accept_merge",
+            "manual_translation": "人工確認後譯文",
+        },
     )
 
     assert resp.status_code == 200
     payload = resp.get_json()
     assert payload["ok"] is True
     assert payload["notice"]["status"] == "accepted"
+    assert payload["notice"]["decision"] == "accept_merge"
+    assert payload["notice"]["manual_translation"] == "人工確認後譯文"
+    assert payload["notice"]["reviewer"]["work_id"] == "anonymous"
+    assert payload["notice"]["reviewed_at"]
     assert jobs.load_merge_notices(job_dir)[0]["status"] == "accepted"
+
+    reject_resp = client.post(
+        f"/api/job/{job_id}/merge-notices/p0001-l0001__p0001-l0002",
+        json={"status": "rejected", "decision": "retranslate_segments"},
+    )
+    assert reject_resp.status_code == 200
+    rejected = reject_resp.get_json()["notice"]
+    assert rejected["status"] == "rejected"
+    assert rejected["decision"] == "retranslate_segments"
+    assert rejected["reviewer"]["work_id"] == "anonymous"
+    assert rejected["reviewed_at"]
 
 
 def test_batch_restore_uses_realtime_debug_translations_when_output_missing(client, tmp_path, monkeypatch):

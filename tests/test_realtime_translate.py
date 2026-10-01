@@ -585,6 +585,8 @@ def test_extract_merge_notice_candidates_from_missing_delimiter():
             "primary_kind": "b",
             "secondary_kind": "b",
             "source_text": "第一段原文\n第二段原文",
+            "primary_source_text": "第一段原文",
+            "secondary_source_text": "第二段原文",
             "suggested_translation": "Merged translation spanning both pages",
             "risk_reason": "missing_expected_segment_ids",
         }
