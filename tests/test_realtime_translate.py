@@ -545,6 +545,24 @@ def test_realtime_chunk_requires_manual_review_for_overlap_merge(tmp_path, monke
     assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "pending"
 
 
+
+def test_rejected_merge_retry_gets_new_pending_notice_id(tmp_path):
+    jobs = realtime_translate.jobs
+    jobs.upsert_merge_notice(
+        tmp_path,
+        {"notice_id": "primary__secondary", "status": "rejected"},
+    )
+
+    updated = jobs.upsert_merge_notice(
+        tmp_path,
+        {"notice_id": "primary__secondary", "status": "pending"},
+    )
+
+    assert updated is not None
+    assert updated["notice_id"] == "primary__secondary__retry_1"
+    assert [item["status"] for item in jobs.load_merge_notices(tmp_path)] == ["rejected", "pending"]
+
+
 def test_extract_merge_notice_candidates_from_missing_delimiter():
     items = [
         {
@@ -714,6 +732,117 @@ def test_realtime_job_pauses_for_merge_review_without_finalizing(tmp_path, monke
     assert review_status["merge_review_required"] is True
     assert review_status["merge_review_pending_count"] == 1
     assert realtime_translate.jobs.load_merge_notices(job_dir)[0]["status"] == "pending"
+
+
+
+def test_resume_after_merge_review_accepts_primary_only(tmp_path, monkeypatch):
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    (job_dir / "batch_config.json").write_text("{}", encoding="utf-8")
+    realtime_translate.jobs.write_merge_notices(
+        job_dir,
+        [
+            {
+                "notice_id": "p0000-c0001__p0000-c0002",
+                "status": "accepted",
+                "primary_custom_id": "p0000-c0001",
+                "secondary_custom_id": "p0000-c0002",
+                "manual_translation": "人工確認譯文",
+            }
+        ],
+    )
+    plan = {
+        "batch_items": [
+            {
+                "custom_id": "p0000-c0001",
+                "body": {"messages": [{"content": "prompt"}, {"content": "第一段"}]},
+            },
+            {
+                "custom_id": "p0000-c0002",
+                "body": {"messages": [{"content": "prompt"}, {"content": "第二段"}]},
+            },
+        ],
+        "prefilled": {},
+        "ocr_pages": [],
+        "pp_pages": {},
+        "document_mode": "form",
+        "target_lang": "en",
+        "source_lang": "zh-tw",
+        "key_map": {},
+        "alias_map": {},
+        "model_name": "fake-model",
+    }
+    finalized: dict[str, object] = {}
+    monkeypatch.setattr(realtime_translate, "_prepare_realtime_plan", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(
+        realtime_translate.batch,
+        "load_realtime_debug_translations",
+        lambda _job_dir: {"p0000-c0001": "舊的模型譯文"},
+    )
+    monkeypatch.setattr(
+        realtime_translate.batch,
+        "finalize_translation_job",
+        lambda **kwargs: finalized.update(kwargs),
+    )
+    monkeypatch.setattr(realtime_translate.jobs, "set_job_state", lambda *args, **kwargs: None)
+    monkeypatch.setattr(realtime_translate.jobs, "write_batch_status", lambda *args, **kwargs: None)
+
+    result = realtime_translate.resume_after_merge_review("c" * 32, job_dir)
+
+    assert result == "completed"
+    assert finalized["translations"] == {"p0000-c0001": "人工確認譯文"}
+    assert finalized["backend_id"] == "realtime_merge_reviewed"
+
+
+
+def test_resume_after_merge_review_recovers_valid_partial_chunk_segments(tmp_path, monkeypatch):
+    job_dir = tmp_path / "job"
+    chunk_dir = job_dir / "realtime_debug" / "chunks" / "chunk_0001"
+    chunk_dir.mkdir(parents=True)
+    (job_dir / "batch_config.json").write_text("{}", encoding="utf-8")
+    (chunk_dir / "response_attempt_3.txt").write_text(
+        "<<<p0000-c0001>>>\n模型合併譯文\n<<<p0000-c0003>>>\n第三段譯文",
+        encoding="utf-8",
+    )
+    realtime_translate.jobs.write_merge_notices(
+        job_dir,
+        [
+            {
+                "notice_id": "p0000-c0001__p0000-c0002",
+                "status": "accepted",
+                "primary_custom_id": "p0000-c0001",
+                "secondary_custom_id": "p0000-c0002",
+                "manual_translation": "人工確認譯文",
+            }
+        ],
+    )
+    plan = {
+        "batch_items": [
+            {"custom_id": "p0000-c0001", "body": {"messages": [{"content": "prompt"}, {"content": "第一段"}]}},
+            {"custom_id": "p0000-c0002", "body": {"messages": [{"content": "prompt"}, {"content": "第二段"}]}},
+            {"custom_id": "p0000-c0003", "body": {"messages": [{"content": "prompt"}, {"content": "第三段"}]}},
+        ],
+        "prefilled": {},
+        "ocr_pages": [],
+        "pp_pages": {},
+        "document_mode": "form",
+        "target_lang": "en",
+        "source_lang": "zh-tw",
+        "key_map": {},
+        "alias_map": {},
+        "model_name": "fake-model",
+    }
+    finalized: dict[str, object] = {}
+    monkeypatch.setattr(realtime_translate, "_prepare_realtime_plan", lambda *_args, **_kwargs: plan)
+    monkeypatch.setattr(realtime_translate.batch, "finalize_translation_job", lambda **kwargs: finalized.update(kwargs))
+    monkeypatch.setattr(realtime_translate.jobs, "set_job_state", lambda *args, **kwargs: None)
+    monkeypatch.setattr(realtime_translate.jobs, "write_batch_status", lambda *args, **kwargs: None)
+
+    assert realtime_translate.resume_after_merge_review("c" * 32, job_dir) == "completed"
+    assert finalized["translations"] == {
+        "p0000-c0001": "人工確認譯文",
+        "p0000-c0003": "第三段譯文",
+    }
 
 
 def test_finalize_translation_job_writes_realtime_restore_snapshot(tmp_path, monkeypatch):

@@ -754,6 +754,274 @@ async def _translate_chunk_with_fallback(
     )
 
 
+
+
+def _load_recoverable_partial_chunk_translations(
+    job_dir: Path,
+    plan: dict[str, Any],
+) -> dict[str, str]:
+    """Recover valid segments from the final partial response of failed chunks.
+
+    A delimiter mismatch prevents normal chunk parsing from producing an artifact,
+    even though most segment translations in that response may be valid. This is
+    used only after human merge review, before canonical translations are built.
+    """
+    expected_items = {
+        _extract_batch_item_payload(item)[0]: item
+        for item in plan["batch_items"]
+    }
+    required_terms_by_id: dict[str, batch.glossary.RequiredTermContext] = {}
+    for custom_id, item in expected_items.items():
+        _, _, user_text = _extract_batch_item_payload(item)
+        application = batch._glossary_application_from_key_meta(
+            plan["key_map"].get(custom_id),
+            text=user_text,
+        )
+        if application.required_terms or application.lexical_terms or application.reference_terms:
+            required_terms_by_id[custom_id] = application
+        else:
+            required_terms_by_id[custom_id] = batch.glossary.required_term_targets_from_text(user_text)
+
+    # Use only the latest response per chunk. Mirrored output artifacts are
+    # intentionally supported for recovery from older or interrupted jobs.
+    latest_responses: dict[str, tuple[int, int, Path]] = {}
+    for root_priority, root in enumerate(_realtime_debug_roots(job_dir)):
+        if not root.exists():
+            continue
+        for path in root.rglob("response_attempt_*.txt"):
+            match = re.fullmatch(r"response_attempt_(\d+)\.txt", path.name)
+            if not match:
+                continue
+            chunk_label = path.parent.name
+            candidate = (int(match.group(1)), -root_priority, path)
+            previous = latest_responses.get(chunk_label)
+            if previous is None or candidate[:2] > previous[:2]:
+                latest_responses[chunk_label] = candidate
+
+    recovered: dict[str, str] = {}
+    for _, _, path in latest_responses.values():
+        try:
+            response = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        _, segments = _extract_chunk_segments(response, required_terms_by_id)
+        for custom_id, translated in segments:
+            if custom_id not in expected_items or not translated:
+                continue
+            if batch.glossary.find_missing_required_glossary_terms(
+                translated,
+                required_terms_by_id.get(custom_id),
+            ):
+                continue
+            recovered[custom_id] = translated
+    return recovered
+
+
+def _set_merge_review_waiting(job_id: str, job_dir: Path, status_meta: dict[str, Any], candidate_count: int) -> None:
+    pending_count = jobs.pending_merge_notice_count(job_dir)
+    count = pending_count or candidate_count
+    review_message = f"需要人工合併確認：{count} 筆候選內容"
+    jobs.write_batch_status(
+        job_dir,
+        "awaiting_merge_review",
+        **status_meta,
+        merge_review_required=True,
+        merge_review_pending_count=count,
+        error="",
+    )
+    jobs.set_job_state(
+        job_dir,
+        status="awaiting_merge_review",
+        stage="translate",
+        extra_meta={
+            "merge_review_required": True,
+            "merge_review_pending_count": count,
+            "last_warning": review_message,
+        },
+    )
+
+
+async def _retranslate_review_items(
+    *,
+    job_dir: Path,
+    plan: dict[str, Any],
+    notices: list[dict[str, Any]],
+) -> dict[str, str]:
+    item_by_id = {
+        _extract_batch_item_payload(item)[0]: item
+        for item in plan["batch_items"]
+    }
+    affected_ids: list[str] = []
+    for notice in notices:
+        for key in ("primary_custom_id", "secondary_custom_id"):
+            custom_id = str(notice.get(key) or "").strip()
+            if custom_id and custom_id not in affected_ids:
+                affected_ids.append(custom_id)
+    missing_ids = [custom_id for custom_id in affected_ids if custom_id not in item_by_id]
+    if missing_ids:
+        raise RuntimeError(f"找不到待重新翻譯的 segment：{', '.join(missing_ids)}")
+
+    client = openai_config.create_async_client()
+    semaphore = asyncio.Semaphore(state.PDF_REALTIME_JOB_CONCURRENCY)
+    request_delay = 60.0 / max(1, state.PDF_REALTIME_RPM_LIMIT)
+    results: dict[str, str] = {}
+
+    async def translate_pair(index: int, custom_ids: list[str]) -> dict[str, str]:
+        async with semaphore:
+            translated = await _translate_chunk_with_fallback(
+                client,
+                job_dir=job_dir,
+                chunk_label=f"merge_review_{index:04d}",
+                items=[item_by_id[custom_id] for custom_id in custom_ids],
+                model_name=plan["model_name"],
+                request_delay=request_delay,
+                key_map=plan["key_map"],
+            )
+            return translated
+
+    review_pairs = []
+    seen_pairs: set[tuple[str, ...]] = set()
+    for notice in notices:
+        pair = tuple(
+            custom_id
+            for custom_id in (
+                str(notice.get("primary_custom_id") or "").strip(),
+                str(notice.get("secondary_custom_id") or "").strip(),
+            )
+            if custom_id
+        )
+        if not pair or pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        review_pairs.append(pair)
+
+    translated_pairs = await asyncio.gather(
+        *(translate_pair(index, list(pair)) for index, pair in enumerate(review_pairs, start=1))
+    )
+    for translated in translated_pairs:
+        results.update(translated)
+    return results
+
+
+def resume_after_merge_review(job_id: str, job_dir: Path) -> str:
+    """Apply resolved merge decisions and finalize the reviewed PDF output."""
+    notices = jobs.load_merge_notices(job_dir)
+    pending = [
+        notice
+        for notice in notices
+        if str(notice.get("status") or "pending").strip().lower() not in {"accepted", "rejected"}
+    ]
+    if pending:
+        return "awaiting_merge_review"
+
+    # A rejected candidate can create a newer retry candidate for the same pair.
+    # Only the newest decision is authoritative during resume.
+    latest_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    for notice in notices:
+        pair = (
+            str(notice.get("primary_custom_id") or "").strip(),
+            str(notice.get("secondary_custom_id") or "").strip(),
+        )
+        if pair != ("", ""):
+            latest_by_pair[pair] = notice
+    notices = list(latest_by_pair.values()) or notices
+
+    config = jobs.load_batch_config(job_dir) or {}
+    target_lang = str(config.get("target_lang") or "en")
+    model_name = str(config.get("model") or state.PDF_REALTIME_TRANSLATE_MODEL)
+    existing_status = jobs.load_batch_status(job_dir) or {}
+    status_meta = batch._build_batch_status_meta(job_id, target_lang, model_name, existing_status)
+    status_meta["translate_mode"] = "realtime"
+    jobs.set_job_state(job_dir, status="running", stage="translate", extra_meta={"last_warning": ""})
+
+    try:
+        plan = _prepare_realtime_plan(job_dir, config)
+        translations = batch.load_realtime_debug_translations(job_dir)
+        translations.update(_load_recoverable_partial_chunk_translations(job_dir, plan))
+        accepted_secondary_ids: set[str] = set()
+        rejected_notices: list[dict[str, Any]] = []
+        for notice in notices:
+            status = str(notice.get("status") or "pending").strip().lower()
+            primary_id = str(notice.get("primary_custom_id") or "").strip()
+            secondary_id = str(notice.get("secondary_custom_id") or "").strip()
+            if status == "accepted":
+                manual_translation = str(
+                    notice.get("manual_translation") or notice.get("suggested_translation") or ""
+                ).strip()
+                if not primary_id or not manual_translation:
+                    raise RuntimeError(f"合併候選缺少有效人工譯文：{notice.get('notice_id')}")
+                translations[primary_id] = manual_translation
+                if secondary_id:
+                    accepted_secondary_ids.add(secondary_id)
+                    translations.pop(secondary_id, None)
+            elif status == "rejected":
+                rejected_notices.append(notice)
+
+        if rejected_notices:
+            translations.update(
+                asyncio.run(
+                    _retranslate_review_items(
+                        job_dir=job_dir,
+                        plan=plan,
+                        notices=rejected_notices,
+                    )
+                )
+            )
+
+        translations = batch.apply_alias_map_to_translations(translations, plan["alias_map"])
+        expected_ids = {
+            _extract_batch_item_payload(item)[0]
+            for item in plan["batch_items"]
+        }
+        unresolved_ids = sorted(
+            custom_id
+            for custom_id in expected_ids
+            if custom_id not in translations and custom_id not in accepted_secondary_ids
+        )
+        if unresolved_ids:
+            raise RuntimeError(
+                "人工合併審核後仍缺少有效譯文：" + ", ".join(unresolved_ids[:20])
+            )
+
+        batch.finalize_translation_job(
+            job_id=job_id,
+            job_dir=job_dir,
+            ocr_pages=plan["ocr_pages"],
+            pp_pages=plan["pp_pages"],
+            document_mode=plan["document_mode"],
+            target_lang=plan["target_lang"],
+            source_lang=plan["source_lang"],
+            key_map=plan["key_map"],
+            translations=translations,
+            status_meta=status_meta,
+            backend_id="realtime_merge_reviewed",
+            prefilled_ids=set(plan["prefilled"]),
+        )
+        return "completed"
+    except MergeReviewRequired as exc:
+        _set_merge_review_waiting(job_id, job_dir, status_meta, exc.candidate_count)
+        return "awaiting_merge_review"
+    except Exception as exc:
+        error_message = external_failures.user_job_failure_message(job_id, exc=exc)
+        diagnostics.log_exception(
+            logger,
+            logging.ERROR,
+            "realtime_merge_review_resume_failed",
+            exc,
+            component="realtime.merge_review",
+            stage="resume",
+            job_id=job_id,
+        )
+        jobs.write_batch_status(job_dir, "failed", **status_meta, error=error_message)
+        jobs.fail_job(
+            job_dir,
+            stage="translate",
+            error_message=error_message,
+            completed_at=time.time(),
+        )
+        raise
+
+
 def run_realtime_translate_job(
     job_id: str,
     job_dir,
@@ -881,26 +1149,7 @@ def run_realtime_translate_job(
         )
         return True
     except MergeReviewRequired as exc:
-        pending_count = jobs.pending_merge_notice_count(job_dir)
-        review_message = f"需要人工合併確認：{pending_count or exc.candidate_count} 筆候選內容"
-        jobs.write_batch_status(
-            job_dir,
-            "awaiting_merge_review",
-            **status_meta,
-            merge_review_required=True,
-            merge_review_pending_count=pending_count or exc.candidate_count,
-            error="",
-        )
-        jobs.set_job_state(
-            job_dir,
-            status="awaiting_merge_review",
-            stage="translate",
-            extra_meta={
-                "merge_review_required": True,
-                "merge_review_pending_count": pending_count or exc.candidate_count,
-                "last_warning": review_message,
-            },
-        )
+        _set_merge_review_waiting(job_id, job_dir, status_meta, exc.candidate_count)
         return True
     except Exception as exc:
         diagnostics.log_exception(logger, logging.ERROR, "realtime_translate_failed", exc, component="realtime.translate", stage="translate", job_id=job_id)

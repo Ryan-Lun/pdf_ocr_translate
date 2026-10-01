@@ -13,6 +13,7 @@ import pytest
 from app.services import (
     auth_store,
     authz_service,
+    batch,
     doc_workspace,
     document_templates,
     glossary,
@@ -2089,6 +2090,19 @@ def test_update_merge_notice_status(client, tmp_path, monkeypatch):
     assert rejected["decision"] == "retranslate_segments"
     assert rejected["reviewer"]["work_id"] == "anonymous"
     assert rejected["reviewed_at"]
+
+
+def test_realtime_debug_translations_loads_mirrored_output_root(tmp_path):
+    output_dir = tmp_path / "output" / "realtime_debug" / "chunks" / "chunk_0001"
+    output_dir.mkdir(parents=True)
+    (output_dir / "parsed_translations.json").write_text(
+        json.dumps({"p0000-c0001": "Recovered from mirrored output"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    assert batch.load_realtime_debug_translations(tmp_path) == {
+        "p0000-c0001": "Recovered from mirrored output"
+    }
 
 
 def test_batch_restore_uses_realtime_debug_translations_when_output_missing(client, tmp_path, monkeypatch):

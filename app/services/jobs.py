@@ -1541,6 +1541,18 @@ def upsert_merge_notice(job_dir_path: Path, notice: dict[str, Any]) -> dict[str,
         if str(existing.get("notice_id") or "") != notice_id:
             continue
         preserved_status = str(existing.get("status") or "pending").strip().lower() or "pending"
+        if preserved_status != "pending" and payload["status"] == "pending":
+            retry_index = 1
+            base_notice_id = notice_id
+            existing_ids = {str(item.get("notice_id") or "") for item in notices}
+            retry_id = f"{base_notice_id}__retry_{retry_index}"
+            while retry_id in existing_ids:
+                retry_index += 1
+                retry_id = f"{base_notice_id}__retry_{retry_index}"
+            payload["notice_id"] = retry_id
+            notices.append(payload)
+            write_merge_notices(job_dir_path, notices)
+            return payload
         payload["status"] = preserved_status if preserved_status != "pending" else payload["status"]
         payload["created_at"] = existing.get("created_at") or payload.get("created_at") or payload["updated_at"]
         notices[idx] = payload

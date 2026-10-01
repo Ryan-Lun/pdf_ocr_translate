@@ -767,17 +767,22 @@ function mergeNoticeBoxSummary(notice, role) {
 
 async function updateMergeNoticeStatus(noticeId, status, options = {}) {
   const jobId = document.body.dataset.jobId;
-  if (!jobId || !noticeId) return false;
+  if (!jobId || !noticeId) return null;
   try {
     const res = await fetch(`/api/job/${jobId}/merge-notices/${encodeURIComponent(noticeId)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status, ...options }),
     });
-    if (!res.ok) return false;
     const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setStatus(payload.error || "更新合併審核失敗");
+      return null;
+    }
     const notice = payload.notice || null;
-    if (notice) {
+    if (Array.isArray(payload.merge_notices)) {
+      state.mergeNotices = payload.merge_notices;
+    } else if (notice) {
       const idx = state.mergeNotices.findIndex((item) => item.notice_id === notice.notice_id);
       if (idx >= 0) {
         state.mergeNotices[idx] = notice;
@@ -786,10 +791,39 @@ async function updateMergeNoticeStatus(noticeId, status, options = {}) {
       }
     }
     renderMergeNotices();
-    return true;
+    return payload;
   } catch (error) {
-    return false;
+    setStatus("更新合併審核失敗");
+    return null;
   }
+}
+
+async function refreshAfterMergeReview(payload, actionLabel) {
+  const jobId = document.body.dataset.jobId;
+  if (!payload || !jobId) return false;
+  const pendingCount = (state.mergeNotices || []).filter(
+    (notice) => (notice?.status || "pending") === "pending",
+  ).length;
+  if (pendingCount > 0) {
+    setStatus(`${actionLabel}，仍有 ${pendingCount} 筆候選待確認`);
+    return true;
+  }
+
+  if (payload.review_status === "completed") {
+    setStatus("人工合併審核完成，正在載入最終 PDF...");
+    await loadJobData(jobId, { preserveActivePage: true });
+    setStatus("人工合併審核完成，最終 PDF 已更新");
+    return true;
+  }
+
+  if (payload.review_status === "running" || payload.review_status === "queued") {
+    setStatus("正在套用人工合併審核結果...");
+    setTimeout(() => pollBatchStatus(jobId), 500);
+    return true;
+  }
+
+  setStatus(`${actionLabel}，等待重新翻譯或人工確認`);
+  return true;
 }
 
 function focusMergeNotice(notice) {
@@ -881,12 +915,13 @@ function renderMergeNotices() {
     acceptBtn.textContent = "接受合併";
     acceptBtn.addEventListener("click", async () => {
       acceptBtn.disabled = true;
-      const ok = await updateMergeNoticeStatus(notice.notice_id, "accepted", {
+      setStatus("正在套用接受的合併結果...");
+      const payload = await updateMergeNoticeStatus(notice.notice_id, "accepted", {
         decision: "accept_merge",
         manual_translation: targetBody.value,
       });
       acceptBtn.disabled = false;
-      setStatus(ok ? "已接受合併候選" : "更新合併提醒失敗");
+      await refreshAfterMergeReview(payload, "已接受合併候選");
     });
 
     const rejectBtn = document.createElement("button");
@@ -895,11 +930,12 @@ function renderMergeNotices() {
     rejectBtn.textContent = "拒絕並逐段重翻";
     rejectBtn.addEventListener("click", async () => {
       rejectBtn.disabled = true;
-      const ok = await updateMergeNoticeStatus(notice.notice_id, "rejected", {
+      setStatus("正在重新翻譯受影響段落...");
+      const payload = await updateMergeNoticeStatus(notice.notice_id, "rejected", {
         decision: "retranslate_segments",
       });
       rejectBtn.disabled = false;
-      setStatus(ok ? "已提交逐段重翻決策" : "更新合併提醒失敗");
+      await refreshAfterMergeReview(payload, "已提交逐段重翻決策");
     });
 
     actions.appendChild(inspectBtn);

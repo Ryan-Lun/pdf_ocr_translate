@@ -1319,11 +1319,20 @@ def build_jsonl_text_from_translations(translations: dict[str, str]) -> str:
 
 
 def load_realtime_debug_translations(job_dir: Path) -> dict[str, str]:
-    root = job_dir / "realtime_debug" / "chunks"
-    if not root.exists():
-        return {}
+    # Realtime writes mirrored debug artifacts to both roots. Recovery must read
+    # both so a deployment or older task cannot lose completed chunk results.
+    roots = (
+        job_dir / "realtime_debug" / "chunks",
+        job_dir / "output" / "realtime_debug" / "chunks",
+    )
     translations: dict[str, str] = {}
-    for path in sorted(root.rglob("parsed_translations.json")):
+    paths = sorted(
+        path
+        for root in roots
+        if root.exists()
+        for path in root.rglob("parsed_translations.json")
+    )
+    for path in paths:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:

@@ -22,6 +22,7 @@ from .shared import (
     jsonify,
     logger,
     ocr,
+    realtime_translate,
     re,
     request,
     state,
@@ -194,7 +195,25 @@ def update_merge_notice(job_id: str, notice_id: str):
     )
     if updated is None:
         return jsonify({"ok": False, "error": "找不到合併候選或狀態不合法。"}), 400
-    return jsonify({"ok": True, "notice": updated})
+
+    review_status = "awaiting_merge_review"
+    if jobs.pending_merge_notice_count(job_dir) == 0:
+        # Minimal route tests may only exercise notice persistence without a full OCR job.
+        if (job_dir / "batch_config.json").exists() and (job_dir / "ocr_json").exists():
+            try:
+                review_status = realtime_translate.resume_after_merge_review(job_id, job_dir)
+            except Exception as exc:
+                diagnostics.log_exception(
+                    logger,
+                    logging.ERROR,
+                    "merge_review_resume_failed",
+                    exc,
+                    component="editor.merge_review",
+                    stage="resume",
+                    job_id=job_id,
+                )
+                return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="合併審核後重新產生 PDF 失敗。")}), 500
+    return jsonify({"ok": True, "notice": updated, "review_status": review_status, "merge_notices": jobs.load_merge_notices(job_dir)})
 
 
 @api_bp.route("/job/<job_id>/batch-translate", methods=["POST"], endpoint="batch_translate")
