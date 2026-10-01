@@ -122,6 +122,46 @@ def test_completed_job_state_clears_stale_error_metadata(app, tmp_path):
         _delete_job(job_id)
 
 
+def test_awaiting_merge_review_exposes_pending_candidates_in_sql_status(app, tmp_path):
+    job_id = _job_id()
+    job_dir = tmp_path / job_id
+    job_dir.mkdir()
+    jobs.write_job_meta(
+        job_dir,
+        {"job_type": "ocr_overlay", "job_name": "merge-review", "owner_work_id": "owner-a"},
+    )
+    job_store.create_job(
+        job_id=job_id,
+        job_type="ocr_overlay",
+        stage="translate",
+        status="running",
+        job_name="merge-review",
+        owner_work_id="owner-a",
+    )
+    try:
+        jobs.write_merge_notices(
+            job_dir,
+            [{"notice_id": "p0000-c0001__p0000-c0002", "status": "pending"}],
+        )
+        jobs.set_job_state(
+            job_dir,
+            status="awaiting_merge_review",
+            stage="translate",
+            extra_meta={"merge_review_required": True},
+        )
+
+        status = jobs.build_batch_status(job_dir)
+        assert status["status"] == "awaiting_merge_review"
+        assert status["merge_review_required"] is True
+        assert status["merge_review_pending_count"] == 1
+        assert jobs.map_status_display("ocr_overlay", "awaiting_merge_review", "translate") == (
+            "awaiting_merge_review",
+            "需要人工合併確認",
+        )
+    finally:
+        _delete_job(job_id)
+
+
 def test_build_jobs_list_prefers_sql_state_over_stale_snapshot(app, tmp_path, monkeypatch):
     job_id = _job_id()
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path)

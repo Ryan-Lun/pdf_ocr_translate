@@ -23,6 +23,17 @@ from . import (
 
 logger = logging.getLogger(__name__)
 
+
+class MergeReviewRequired(RuntimeError):
+    """Raised when a realtime response needs human merge confirmation."""
+
+    def __init__(self, candidate_count: int) -> None:
+        self.candidate_count = max(1, int(candidate_count))
+        super().__init__(
+            f"PDF 原版面翻譯需要人工合併確認：{self.candidate_count} 筆候選內容"
+        )
+
+
 _GLOBAL_SEMAPHORE = threading.BoundedSemaphore(state.PDF_REALTIME_GLOBAL_CONCURRENCY)
 _NUMBERED_ITEM_RE = re.compile(r"(?<!\d)(\d+)\.(?=\s)")
 _REALTIME_DELIMITER_RE = re.compile(r"^<<<([^>\r\n]+)>>>\s*$", re.MULTILINE)
@@ -280,37 +291,44 @@ def _extract_merge_notice_candidates(output: str, items: list[dict[str, Any]]) -
     segment_map = {custom_id: text for custom_id, text in segments if custom_id}
     candidates: list[dict[str, Any]] = []
     missing_ids = [custom_id for custom_id in expected_ids if custom_id not in found_ids]
+    returned_indexes = {expected_ids.index(custom_id) for custom_id in found_ids if custom_id in expected_ids}
     for missing_id in missing_ids:
         current_index = expected_ids.index(missing_id)
-        if current_index <= 0:
+        anchor_indexes = sorted(
+            returned_indexes,
+            key=lambda index: (abs(index - current_index), index),
+        )
+        if not anchor_indexes:
             continue
-        previous_id = expected_ids[current_index - 1]
-        previous_text = segment_map.get(previous_id)
-        previous_meta = item_meta.get(previous_id)
+        anchor_id = expected_ids[anchor_indexes[0]]
+        anchor_text = segment_map.get(anchor_id)
+        anchor_meta = item_meta.get(anchor_id)
         missing_meta = item_meta.get(missing_id)
-        if not previous_text or not previous_meta or not missing_meta:
+        if not anchor_text or not anchor_meta or not missing_meta:
             continue
+        source_parts = [
+            (str(item_meta.get(custom_id, {}).get("source_text") or "").strip())
+            for custom_id in (
+                [anchor_id, missing_id]
+                if anchor_indexes[0] < current_index
+                else [missing_id, anchor_id]
+            )
+        ]
         candidates.append(
             {
-                "notice_id": f"{previous_id}__{missing_id}",
+                "notice_id": f"{anchor_id}__{missing_id}",
                 "status": "pending",
-                "primary_custom_id": previous_id,
+                "primary_custom_id": anchor_id,
                 "secondary_custom_id": missing_id,
-                "primary_page_index_0based": previous_meta["page_index_0based"],
+                "primary_page_index_0based": anchor_meta["page_index_0based"],
                 "secondary_page_index_0based": missing_meta["page_index_0based"],
-                "primary_box_id": previous_meta["editor_box_id"],
+                "primary_box_id": anchor_meta["editor_box_id"],
                 "secondary_box_id": missing_meta["editor_box_id"],
-                "primary_kind": previous_meta["kind"],
+                "primary_kind": anchor_meta["kind"],
                 "secondary_kind": missing_meta["kind"],
-                "source_text": "\n".join(
-                    text
-                    for text in [
-                        str(previous_meta.get("source_text") or "").strip(),
-                        str(missing_meta.get("source_text") or "").strip(),
-                    ]
-                    if text
-                ),
-                "suggested_translation": previous_text,
+                "source_text": "\n".join(text for text in source_parts if text),
+                "suggested_translation": anchor_text,
+                "risk_reason": "missing_expected_segment_ids",
             }
         )
     return candidates
@@ -319,35 +337,6 @@ def _extract_merge_notice_candidates(output: str, items: list[dict[str, Any]]) -
 
 
 
-def _parse_partial_translation_chunk_output(
-    output: str,
-    expected_ids: list[str],
-    required_terms_by_id: dict[str, batch.glossary.RequiredTermContext] | None = None,
-) -> dict[str, str] | None:
-    required_terms_by_id = required_terms_by_id or {}
-    _, segments = _extract_chunk_segments(output, required_terms_by_id)
-    found_ids = [custom_id for custom_id, _ in segments]
-    expected_positions = {custom_id: index for index, custom_id in enumerate(expected_ids)}
-    if (
-        not segments
-        or len(found_ids) != len(set(found_ids))
-        or any(custom_id not in expected_positions for custom_id in found_ids)
-        or found_ids != sorted(found_ids, key=expected_positions.__getitem__)
-    ):
-        return None
-
-    translations: dict[str, str] = {}
-    for custom_id, text in segments:
-        if not text:
-            return None
-        missing_terms = batch.glossary.find_missing_required_glossary_terms(
-            text,
-            required_terms_by_id.get(custom_id),
-        )
-        if missing_terms:
-            return None
-        translations[custom_id] = text
-    return translations
 
 def _record_merge_notice_candidates(
     *,
@@ -705,26 +694,16 @@ async def _translate_chunk(
             if attempt == retry_count - 1:
                 if last_content:
                     notices = _extract_merge_notice_candidates(last_content, items)
-                    recovered = _parse_partial_translation_chunk_output(
-                        last_content,
-                        expected_ids,
-                        required_terms_by_id,
-                    )
-                    if notices and recovered:
+                    if notices:
                         _record_merge_notice_candidates(
                             job_dir=job_dir,
                             chunk_label=chunk_label,
                             items=items,
                             output=last_content,
                             error=error_detail,
-                            status="accepted",
+                            status="pending",
                         )
-                        _record_chunk_parsed(
-                            job_dir=job_dir,
-                            chunk_label=chunk_label,
-                            translations=recovered,
-                        )
-                        return recovered
+                        raise MergeReviewRequired(len(notices)) from exc
                     _record_merge_notice_candidates(
                         job_dir=job_dir,
                         chunk_label=chunk_label,
@@ -897,6 +876,28 @@ def run_realtime_translate_job(
             status_meta=status_meta,
             backend_id="realtime",
             prefilled_ids=set(plan["prefilled"]),
+        )
+        return True
+    except MergeReviewRequired as exc:
+        pending_count = jobs.pending_merge_notice_count(job_dir)
+        review_message = f"需要人工合併確認：{pending_count or exc.candidate_count} 筆候選內容"
+        jobs.write_batch_status(
+            job_dir,
+            "awaiting_merge_review",
+            **status_meta,
+            merge_review_required=True,
+            merge_review_pending_count=pending_count or exc.candidate_count,
+            error="",
+        )
+        jobs.set_job_state(
+            job_dir,
+            status="awaiting_merge_review",
+            stage="translate",
+            extra_meta={
+                "merge_review_required": True,
+                "merge_review_pending_count": pending_count or exc.candidate_count,
+                "last_warning": review_message,
+            },
         )
         return True
     except Exception as exc:

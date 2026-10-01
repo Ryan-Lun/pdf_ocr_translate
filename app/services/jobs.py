@@ -22,6 +22,7 @@ DB_STATUS_BY_BATCH = {
     "failed": "failed",
     "canceled": "cancelled",
     "cancelled": "cancelled",
+    "awaiting_merge_review": "awaiting_merge_review",
 }
 
 LEGACY_STAGE_KEY_BY_TYPE = {
@@ -344,6 +345,8 @@ def map_status_display(job_type: str, status: str, stage: str) -> tuple[str, str
         return "cancelled", "已取消"
     if normalized_status == "completed":
         return "completed", "完成"
+    if normalized_status == "awaiting_merge_review":
+        return "awaiting_merge_review", "需要人工合併確認"
     if job_type == "doc_workspace":
         return DOC_STAGE_DISPLAY.get(normalized_stage or "queued", ("uploaded", "已上傳"))
     if job_type == "word_translate":
@@ -1185,6 +1188,8 @@ def build_jobs_list(
                 "last_warning_at": payload.get("last_warning_at"),
                 "recent_warnings": recent_warnings,
                 "error": error_message,
+                "merge_review_pending_count": int(batch_status.get("merge_review_pending_count") or 0),
+                "merge_review_required": bool(batch_status.get("merge_review_required")),
                 "download_name": download_name,
                 "editor_url": url_for("editor.editor", job_id=job_id),
                 "debug_pdf_url": _artifact_url(job_id, artifacts, "debug_pdf"),
@@ -1401,9 +1406,14 @@ def build_batch_status(job_dir_path: Path) -> dict[str, Any]:
     status["job_status"] = record.status
     status["job_stage"] = record.stage
     status["progress"] = record.progress
+    pending_count = pending_merge_notice_count(job_dir_path)
+    status["merge_review_pending_count"] = pending_count
+    status["merge_review_required"] = (
+        status["status"] == "awaiting_merge_review" or pending_count > 0
+    )
     if record.error_message:
         status["error"] = sanitize_job_message(record.error_message)
-    elif status["status"] in {"completed", "queued", "not_started"}:
+    elif status["status"] in {"completed", "queued", "not_started", "awaiting_merge_review"}:
         status.pop("error", None)
     return status
 
@@ -1481,6 +1491,14 @@ def load_batch_prefill_map(job_dir_path: Path) -> dict[str, str]:
 def write_merge_notices(job_dir_path: Path, notices: list[dict[str, Any]]) -> None:
     merge_notices_path(job_dir_path).write_text(
         json.dumps(notices, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def pending_merge_notice_count(job_dir_path: Path) -> int:
+    return sum(
+        1
+        for notice in load_merge_notices(job_dir_path)
+        if str(notice.get("status") or "pending").strip().lower() == "pending"
     )
 
 

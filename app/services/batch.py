@@ -667,11 +667,31 @@ def bbox_list_overlaps_tables(
     return False
 
 
+def bbox_overlaps_any(
+    bbox: list[float] | None,
+    candidates: list[list[float]],
+    *,
+    min_overlap_ratio: float = 0.15,
+) -> bool:
+    """Return whether a candidate box overlaps any higher-priority box."""
+    return any(
+        bbox_list_overlaps_tables(
+            bbox,
+            [candidate],
+            min_overlap_ratio=min_overlap_ratio,
+        )
+        for candidate in candidates
+    )
+
+
 def is_chart_block(block: dict[str, Any] | None) -> bool:
     return str((block or {}).get("label") or "").strip().lower() == "chart"
 
 def is_image_block(block: dict[str, Any] | None) -> bool:
     return str((block or {}).get("label") or "").strip().lower() == "image"
+
+def is_table_block(block: dict[str, Any] | None) -> bool:
+    return str((block or {}).get("label") or "").strip().lower() == "table"
 
 def _bbox_contains(
     outer: list[float] | None,
@@ -743,6 +763,8 @@ def should_translate_structured_block(
     if is_chart_block(block):
         return False
     if is_image_block(block):
+        return False
+    if is_table_block(block):
         return False
     mode = resolve_document_mode(document_mode)
     text = normalize_for_translation(str(block.get("text") or ""))
@@ -1171,6 +1193,8 @@ def build_batch_items(
         blocking_paragraph_blocks: list[dict[str, Any]] = []
         if use_structured_blocks:
             for block in paragraph_blocks:
+                if is_table_block(block):
+                    continue
                 block_with_lang = {**block, "_source_lang": source_lang, "_target_lang": target_lang}
                 if should_translate_structured_block(
                     block_with_lang,
@@ -1184,6 +1208,12 @@ def build_batch_items(
         should_skip_paragraph_lines = has_paragraph_flags or (
             mode == "general_force" and bool(paragraph_blocks)
         )
+        paragraph_bboxes = [
+            block["bbox"]
+            for block in translatable_paragraph_blocks
+            if isinstance(block.get("bbox"), list) and len(block["bbox"]) == 4
+        ]
+        merged_bboxes: list[list[float]] = []
         page_candidates: list[tuple[tuple[float, float, int], str, str]] = []
 
         if use_structured_blocks:
@@ -1200,10 +1230,14 @@ def build_batch_items(
             cell = {**cell, "_source_lang": source_lang, "_target_lang": target_lang}
             if not should_translate_merged_cell(cell, document_mode):
                 continue
+            cell_bbox = cell.get("cell_box")
+            if bbox_overlaps_any(cell_bbox, paragraph_bboxes):
+                continue
             custom_id = f"p{page_idx:04d}-c{cell_idx:04d}"
             page_candidates.append(
-                (_page_item_sort_key(cell.get("cell_box"), 1), custom_id, str(cell.get("merged_text", "")))
+                (_page_item_sort_key(cell_bbox, 1), custom_id, str(cell.get("merged_text", "")))
             )
+            merged_bboxes.append(cell_bbox)
 
         for idx, text in enumerate(texts):
             if merged_only:
@@ -1242,6 +1276,11 @@ def build_batch_items(
                         blocking_paragraph_blocks,
                     ):
                         continue
+            if bbox_overlaps_any(line_bbox_list, paragraph_bboxes) or bbox_overlaps_any(
+                line_bbox_list,
+                merged_bboxes,
+            ):
+                continue
             custom_id = f"p{page_idx:04d}-l{idx:04d}"
             page_candidates.append((_page_item_sort_key(line_bbox_list, 2), custom_id, str(text or "")))
 
@@ -1508,6 +1547,8 @@ def build_edits_payload_from_translations(
         blocking_paragraph_blocks: list[dict[str, Any]] = []
         if use_structured_blocks:
             for block in paragraph_blocks:
+                if is_table_block(block):
+                    continue
                 block_with_lang = {**block, "_source_lang": source_lang, "_target_lang": target_lang}
                 if should_translate_structured_block(
                     block_with_lang,
@@ -1521,7 +1562,22 @@ def build_edits_payload_from_translations(
         should_skip_paragraph_lines = has_paragraph_flags or (
             mode == "general_force" and bool(paragraph_blocks)
         )
-        
+        paragraph_bboxes = [
+            block["bbox"]
+            for block in translatable_paragraph_blocks
+            if isinstance(block.get("bbox"), list) and len(block["bbox"]) == 4
+        ]
+        merged_bboxes = [
+            cell["cell_box"]
+            for cell in merged_cells
+            if should_translate_merged_cell(
+                {**cell, "_source_lang": source_lang, "_target_lang": target_lang},
+                document_mode,
+            )
+            and isinstance(cell.get("cell_box"), list)
+            and len(cell["cell_box"]) == 4
+            and not bbox_overlaps_any(cell["cell_box"], paragraph_bboxes)
+        ]
 
         for idx, poly in enumerate(rec_polys):
             custom_id = f"p{page_idx:04d}-l{idx:04d}"
@@ -1554,14 +1610,20 @@ def build_edits_payload_from_translations(
                     table_bboxes,
                 ):
                     continue
+            line_bbox = [
+                float(bbox["x"]),
+                float(bbox["y"]),
+                float(bbox["x"]) + float(bbox["w"]),
+                float(bbox["y"]) + float(bbox["h"]),
+            ]
             if should_skip_paragraph_lines and should_skip_ocr_line_for_structured_blocks(
-                [
-                    float(bbox["x"]),
-                    float(bbox["y"]),
-                    float(bbox["x"]) + float(bbox["w"]),
-                    float(bbox["y"]) + float(bbox["h"]),
-                ],
+                line_bbox,
                 blocking_paragraph_blocks,
+            ):
+                continue
+            if bbox_overlaps_any(line_bbox, paragraph_bboxes) or bbox_overlaps_any(
+                line_bbox,
+                merged_bboxes,
             ):
                 continue
             boxes.append(
@@ -1624,6 +1686,8 @@ def build_edits_payload_from_translations(
             for cell_idx, cell in enumerate(merged_cells):
                 cell = {**cell, "_source_lang": source_lang, "_target_lang": target_lang}
                 if not should_translate_merged_cell(cell, document_mode):
+                    continue
+                if bbox_overlaps_any(cell.get("cell_box"), paragraph_bboxes):
                     continue
                 custom_id = f"p{page_idx:04d}-c{cell_idx:04d}"
                 

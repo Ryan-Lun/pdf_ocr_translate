@@ -240,6 +240,10 @@
         return ["queued", "running", "cancel_requested"].includes(job.job_status);
       }
 
+      function requiresMergeReview(job) {
+        return job.job_status === "awaiting_merge_review" || job.merge_review_required === true;
+      }
+
       function formatTranslateMode(mode) {
         return (mode || "").toLowerCase() === "realtime" ? "Quick" : "Batch";
       }
@@ -316,6 +320,10 @@
           ? job.recent_warnings.map((warning) => warning.message).filter(Boolean).slice(-3)
           : [];
         if (!warningMessages.length && job.last_warning) warningMessages.push(job.last_warning);
+        if (requiresMergeReview(job)) {
+          const count = Number(job.merge_review_pending_count || 0);
+          warningMessages.unshift(`需要人工合併確認${count ? `（${count} 筆）` : ""}，請進入編輯頁處理。`);
+        }
         if (!warningMessages.length) return false;
         notice.classList.add("job-notice--warning");
         const title = document.createElement("div");
@@ -434,7 +442,7 @@
           if ((job.job_status === "failed" || job.status_code === "failed") && job.error) {
             notice.classList.add("job-notice--error");
             notice.textContent = `錯誤原因：${job.error}`;
-          } else if (isActiveJob(job) || ["failed", "cancelled"].includes(job.job_status)) {
+          } else if (isActiveJob(job) || requiresMergeReview(job) || ["failed", "cancelled"].includes(job.job_status)) {
             renderWarningNotice(notice, job);
           }
 
@@ -473,14 +481,14 @@
             actions.appendChild(pendingEdit);
           }
 
-          if (job.edited_pdf_url) {
+          if (!requiresMergeReview(job) && job.edited_pdf_url) {
             const downloadLink = document.createElement("a");
             downloadLink.href = `${job.edited_pdf_url}?download=1`;
             downloadLink.textContent = "下載已翻譯文件";
             downloadLink.className = "ghost";
             downloadLink.download = job.download_name || `${job.job_id}.pdf`;
             actions.appendChild(downloadLink);
-          } else if (!isActiveJob(job) && job.debug_pdf_url) {
+          } else if (!requiresMergeReview(job) && !isActiveJob(job) && job.debug_pdf_url) {
             const fallbackDownloadLink = document.createElement("a");
             fallbackDownloadLink.href = `${job.debug_pdf_url}?download=1`;
             fallbackDownloadLink.textContent = "下載已翻譯文件";

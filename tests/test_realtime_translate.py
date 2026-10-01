@@ -391,7 +391,7 @@ def test_realtime_translate_item_retries_missing_required_glossary_term(tmp_path
 
 
 
-def test_realtime_chunk_accepts_partial_delimiter_response(tmp_path, monkeypatch):
+def test_realtime_chunk_requires_manual_review_for_partial_delimiter_response(tmp_path, monkeypatch):
     async def fake_acquire_async(model_name, estimated_tokens):
         return None
 
@@ -456,23 +456,23 @@ def test_realtime_chunk_accepts_partial_delimiter_response(tmp_path, monkeypatch
         },
     ]
 
-    translations = __import__("asyncio").run(
-        realtime_translate._translate_chunk(
-            _Client(),
-            job_dir=tmp_path,
-            chunk_label="chunk_0001",
-            items=items,
-            model_name="fake-model",
-            request_delay=0,
-            max_retries=1,
+    with pytest.raises(realtime_translate.MergeReviewRequired):
+        __import__("asyncio").run(
+            realtime_translate._translate_chunk(
+                _Client(),
+                job_dir=tmp_path,
+                chunk_label="chunk_0001",
+                items=items,
+                model_name="fake-model",
+                request_delay=0,
+                max_retries=1,
+            )
         )
-    )
 
-    assert translations == {"p0000-c0001": "Merged translation"}
     assert calls == []
-    assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "accepted"
+    assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "pending"
 
-def test_realtime_chunk_accepts_safe_overlap_merge(tmp_path, monkeypatch):
+def test_realtime_chunk_requires_manual_review_for_overlap_merge(tmp_path, monkeypatch):
     async def fake_acquire_async(model_name, estimated_tokens):
         return None
 
@@ -529,20 +529,20 @@ def test_realtime_chunk_accepts_safe_overlap_merge(tmp_path, monkeypatch):
         },
     ]
 
-    translations = __import__("asyncio").run(
-        realtime_translate._translate_chunk(
-            _Client(),
-            job_dir=tmp_path,
-            chunk_label="chunk_0001",
-            items=items,
-            model_name="fake-model",
-            request_delay=0,
-            max_retries=1,
+    with pytest.raises(realtime_translate.MergeReviewRequired):
+        __import__("asyncio").run(
+            realtime_translate._translate_chunk(
+                _Client(),
+                job_dir=tmp_path,
+                chunk_label="chunk_0001",
+                items=items,
+                model_name="fake-model",
+                request_delay=0,
+                max_retries=1,
+            )
         )
-    )
 
-    assert translations == {"p0003-c0013": "Merged translation"}
-    assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "accepted"
+    assert realtime_translate.jobs.load_merge_notices(tmp_path)[0]["status"] == "pending"
 
 
 def test_extract_merge_notice_candidates_from_missing_delimiter():
@@ -586,8 +586,132 @@ def test_extract_merge_notice_candidates_from_missing_delimiter():
             "secondary_kind": "b",
             "source_text": "第一段原文\n第二段原文",
             "suggested_translation": "Merged translation spanning both pages",
+            "risk_reason": "missing_expected_segment_ids",
         }
     ]
+
+
+def test_extract_merge_notice_candidates_when_first_segment_is_missing():
+    items = [
+        {
+            "custom_id": "p0000-c0001",
+            "body": {"messages": [{"role": "system", "content": "prompt"}, {"role": "user", "content": "第一段原文"}]},
+        },
+        {
+            "custom_id": "p0000-c0002",
+            "body": {"messages": [{"role": "system", "content": "prompt"}, {"role": "user", "content": "第二段原文"}]},
+        },
+    ]
+
+    candidates = realtime_translate._extract_merge_notice_candidates(
+        "<<<p0000-c0002>>>\nTranslation spanning both segments",
+        items,
+    )
+
+    assert candidates[0]["primary_custom_id"] == "p0000-c0002"
+    assert candidates[0]["secondary_custom_id"] == "p0000-c0001"
+    assert candidates[0]["source_text"] == "第一段原文\n第二段原文"
+
+
+def test_realtime_job_pauses_for_merge_review_without_finalizing(tmp_path, monkeypatch):
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    state_calls: list[dict[str, object]] = []
+    status_calls: list[dict[str, object]] = []
+    finalized = False
+
+    monkeypatch.setattr(
+        realtime_translate,
+        "_prepare_realtime_plan",
+        lambda *_args, **_kwargs: {
+            "batch_items": [
+                {
+                    "custom_id": "p0000-c0001",
+                    "body": {"messages": [{"role": "system", "content": "prompt"}, {"role": "user", "content": "source"}]},
+                },
+                {
+                    "custom_id": "p0000-c0002",
+                    "body": {"messages": [{"role": "system", "content": "prompt"}, {"role": "user", "content": "source 2"}]},
+                },
+            ],
+            "prefilled": {},
+            "ocr_pages": {},
+            "pp_pages": {},
+            "document_mode": "form",
+            "target_lang": "en",
+            "source_lang": "zh-tw",
+            "key_map": {},
+            "alias_map": {},
+            "model_name": "fake-model",
+        },
+    )
+    monkeypatch.setattr(
+        realtime_translate,
+        "_record_chunk_plan",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        realtime_translate.openai_config,
+        "create_async_client",
+        lambda: object(),
+    )
+
+    async def pause_with_candidate(*_args, **_kwargs):
+        realtime_translate.jobs.upsert_merge_notice(
+            job_dir,
+            {
+                "notice_id": "p0000-c0001__p0000-c0002",
+                "status": "pending",
+            },
+        )
+        raise realtime_translate.MergeReviewRequired(1)
+
+    monkeypatch.setattr(
+        realtime_translate,
+        "_translate_chunk_with_fallback",
+        pause_with_candidate,
+    )
+    monkeypatch.setattr(
+        realtime_translate.jobs,
+        "set_job_state",
+        lambda *args, **kwargs: state_calls.append(kwargs),
+    )
+    monkeypatch.setattr(
+        realtime_translate.jobs,
+        "write_batch_status",
+        lambda *args, **kwargs: status_calls.append({"status": args[1] if len(args) > 1 else None, **kwargs}),
+    )
+
+    def fail_finalize(**_kwargs):
+        nonlocal finalized
+        finalized = True
+
+    monkeypatch.setattr(realtime_translate.batch, "finalize_translation_job", fail_finalize)
+
+    result = realtime_translate.run_realtime_translate_job(
+        "c" * 32,
+        job_dir,
+        config={
+            "target_lang": "en",
+            "source_lang": "zh-tw",
+            "model": "fake-model",
+            "document_mode": "form",
+            "translate_mode": "realtime",
+        },
+    )
+
+    assert result is True
+    assert finalized is False
+    assert any(
+        call.get("status") == "awaiting_merge_review"
+        for call in state_calls
+    )
+    review_status = next(
+        call for call in status_calls if call.get("status") == "awaiting_merge_review"
+    )
+    assert review_status["merge_review_required"] is True
+    assert review_status["merge_review_pending_count"] == 1
+    assert realtime_translate.jobs.load_merge_notices(job_dir)[0]["status"] == "pending"
 
 
 def test_finalize_translation_job_writes_realtime_restore_snapshot(tmp_path, monkeypatch):

@@ -915,6 +915,147 @@ def test_general_force_translate_mode_keeps_bilingual_structured_blocks_for_batc
     assert prefilled == {}
 
 
+def test_general_force_uses_merged_cells_when_pp_structure_is_a_table_block():
+    ocr_pages = [
+        {
+            "page_index_0based": 0,
+            "rec_texts": [],
+            "rec_polys": [],
+        }
+    ]
+    pp_pages = {
+        0: {
+            "parsing_res_list": [
+                {
+                    "block_content": "<html><table>整頁表格內容</table></html>",
+                    "block_bbox": [0, 0, 1000, 1000],
+                    "should_translate": True,
+                    "block_label": "table",
+                }
+            ],
+            "table_res_list": [
+                {
+                    "cell_box_list": [[0, 0, 1000, 1000]],
+                    "merged_cells": [
+                        {
+                            "cell_box": [100, 100, 900, 140],
+                            "merged_text": "實際表格段落",
+                            "should_translate": True,
+                        }
+                    ],
+                }
+            ],
+        }
+    }
+
+    items, _, key_map, _ = build_batch_items(
+        ocr_pages,
+        model_name="dummy-model",
+        system_prompt="translate",
+        glossary_entries=[],
+        pp_pages=pp_pages,
+        document_mode="general_force",
+    )
+
+    assert [item["custom_id"] for item in items] == ["p0000-c0000"]
+    assert list(key_map) == ["p0000-c0000"]
+
+
+def test_general_force_prefers_paragraph_block_over_overlapping_merged_cell():
+    ocr_pages = [
+        {
+            "page_index_0based": 0,
+            "rec_texts": [],
+            "rec_polys": [],
+        }
+    ]
+    pp_pages = {
+        0: {
+            "parsing_res_list": [
+                {
+                    "block_content": "完整段落內容",
+                    "block_bbox": [100, 100, 300, 140],
+                    "should_translate": True,
+                    "block_label": "text",
+                }
+            ],
+            "table_res_list": [
+                {
+                    "cell_box_list": [[0, 0, 20, 20]],
+                    "merged_cells": [
+                        {
+                            "cell_box": [110, 105, 290, 135],
+                            "merged_text": "表格切分段落內容",
+                            "should_translate": True,
+                        }
+                    ],
+                }
+            ],
+        }
+    }
+
+    items, _, key_map, _ = build_batch_items(
+        ocr_pages,
+        model_name="dummy-model",
+        system_prompt="translate",
+        glossary_entries=[],
+        pp_pages=pp_pages,
+        document_mode="general_force",
+    )
+
+    assert [item["custom_id"] for item in items] == ["p0000-b0000"]
+    assert list(key_map) == ["p0000-b0000"]
+
+
+def test_general_force_writeback_prefers_paragraph_block_over_overlapping_merged_cell():
+    ocr_pages = [
+        {
+            "page_index_0based": 0,
+            "rec_texts": [],
+            "rec_polys": [],
+        }
+    ]
+    pp_pages = {
+        0: {
+            "parsing_res_list": [
+                {
+                    "block_content": "完整段落內容",
+                    "block_bbox": [100, 100, 300, 140],
+                    "should_translate": True,
+                    "block_label": "text",
+                }
+            ],
+            "table_res_list": [
+                {
+                    "cell_box_list": [[0, 0, 20, 20]],
+                    "merged_cells": [
+                        {
+                            "cell_box": [110, 105, 290, 135],
+                            "merged_text": "表格切分段落內容",
+                            "should_translate": True,
+                        }
+                    ],
+                }
+            ],
+        }
+    }
+
+    payload = build_edits_payload_from_translations(
+        ocr_pages,
+        {
+            "p0000-b0000": "translated paragraph",
+            "p0000-c0000": "translated cell",
+        },
+        pp_pages=pp_pages,
+        document_mode="general_force",
+    )
+
+    boxes = payload["pages"][0]["boxes"]
+    assert len(boxes) == 1
+    assert boxes[0]["id"] == 200000
+    assert boxes[0]["text"] == "translated paragraph"
+
+
 def test_general_force_translate_mode_keeps_bilingual_structured_blocks_for_payload():
     ocr_pages = [
         {

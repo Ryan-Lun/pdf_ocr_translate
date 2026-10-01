@@ -43,6 +43,14 @@ def job_file(job_id: str, filename: str):
     if not file_path.exists() or not file_path.is_file():
         abort(404)
     download_flag = str(request.args.get("download", "")).lower()
+    record = jobs.job_store.get_job(job_id)
+    if (
+        download_flag in {"1", "true", "yes"}
+        and record is not None
+        and record.status == "awaiting_merge_review"
+        and filename in {"edited.pdf", "overlay_debug.pdf"}
+    ):
+        abort(409, description="此任務尚待人工合併確認，暫不可下載 PDF。")
     if download_flag in {"1", "true", "yes"}:
         job_name = jobs.get_job_name(job_dir)
         if filename == "edited.pdf":

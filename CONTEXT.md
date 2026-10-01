@@ -40,6 +40,22 @@ _Avoid_: Local model, User-provided endpoint, Cloud fallback
 A worker or background job orchestration failure that prevents queued work from being claimed, recovered, dispatched, or completed correctly. It is distinct from a user-facing validation failure or cancellation.
 _Avoid_: User cancellation, Upload error
 
+**Translation Merge Candidate**:
+A group of translation segments where the model response did not return every expected segment, so the system must present the response and source positions for human review. A candidate is not an approved merge and must not be written to the final document before review.
+_Avoid_: Automatic merge, Accepted merge, Missing translation
+
+**Manual Merge Review**:
+The user-facing review step for resolving a Translation Merge Candidate. The reviewer may accept the proposed grouping and edit its translation, or reject it and request translation of the affected segments individually.
+_Avoid_: Model validation, Automatic recovery, Debug-only review
+
+**Accepted Merge**:
+A Translation Merge Candidate explicitly confirmed by the reviewer. Its final translation is written at the primary segment's original position; secondary positions remain reserved and cannot be filled by later segments.
+_Avoid_: Union-bbox merge, Automatic merge
+
+**Rejected Merge**:
+A Translation Merge Candidate explicitly declined by the reviewer. The affected segments must be translated individually before the job can produce a final document.
+_Avoid_: Deleted candidate, Ignored error
+
 **Required Glossary Term**:
 An approved glossary translation that must appear exactly as the chosen target-language term while allowing the surrounding sentence syntax to be translated naturally.
 _Avoid_: Hint, synonym, protected content
