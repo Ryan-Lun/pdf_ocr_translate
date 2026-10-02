@@ -512,8 +512,8 @@ def test_editor_page_shows_template_entry(client, tmp_path, monkeypatch):
     body = resp.get_data(as_text=True)
     assert "templateManagerBtn" in body
     assert "templateManagerModal" in body
-    assert "sidebarConsistencySection" in body
-    assert "mergeNoticeList" in body
+    assert "sidebarConsistencySection" not in body
+    assert "mergeNoticeList" not in body
 
 
 def test_apply_document_template_to_job(client, tmp_path, monkeypatch):
