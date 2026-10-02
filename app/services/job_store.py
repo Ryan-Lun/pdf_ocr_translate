@@ -5,11 +5,12 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, create_engine, func, inspect, select, text
-from sqlalchemy.exc import NoSuchTableError
+from sqlalchemy.exc import IntegrityError, NoSuchTableError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from . import state
@@ -693,26 +694,49 @@ def upsert_editor_presence(
     cleaned_work_id = " ".join(str(work_id or "").split()).strip()
     if not job_id or not cleaned_work_id:
         return
-    now = utcnow()
-    with session_scope() as session:
-        record = session.get(EditorPresenceRecord, (job_id, cleaned_work_id))
-        if record is None:
-            session.add(
-                EditorPresenceRecord(
-                    job_id=job_id,
-                    work_id=cleaned_work_id,
-                    display_name=str(display_name or "").strip() or None,
-                    remote_addr=str(remote_addr or "").strip() or None,
-                    user_agent=str(user_agent or "").strip()[:500] or None,
-                    created_at=now,
-                    last_seen_at=now,
-                )
-            )
+    params = {
+        "job_id": job_id,
+        "work_id": cleaned_work_id,
+        "display_name": str(display_name or "").strip() or None,
+        "remote_addr": str(remote_addr or "").strip() or None,
+        "user_agent": str(user_agent or "").strip()[:500] or None,
+    }
+    table_name = qualified_table_name(EditorPresenceRecord.__tablename__)
+    # SERIALIZABLE takes a key-range lock when the presence row is absent. This
+    # makes the update-or-insert operation atomic for concurrent heartbeats.
+    statement = text(
+        f"""
+        UPDATE {table_name} WITH (UPDLOCK, SERIALIZABLE)
+        SET
+            display_name = COALESCE(:display_name, display_name),
+            remote_addr = :remote_addr,
+            user_agent = :user_agent,
+            last_seen_at = SYSUTCDATETIME()
+        WHERE job_id = :job_id AND work_id = :work_id;
+
+        IF @@ROWCOUNT = 0
+        BEGIN
+            INSERT INTO {table_name} (
+                job_id, work_id, display_name, remote_addr,
+                user_agent, created_at, last_seen_at
+            ) VALUES (
+                :job_id, :work_id, :display_name, :remote_addr,
+                :user_agent, SYSUTCDATETIME(), SYSUTCDATETIME()
+            );
+        END
+        """
+    )
+    for attempt in range(3):
+        try:
+            with session_scope() as session:
+                session.execute(statement, params)
             return
-        record.display_name = str(display_name or "").strip() or record.display_name
-        record.remote_addr = str(remote_addr or "").strip() or None
-        record.user_agent = str(user_agent or "").strip()[:500] or None
-        record.last_seen_at = now
+        except (IntegrityError, OperationalError) as exc:
+            message = str(exc).lower()
+            is_retryable = any(marker in message for marker in ("2627", "2601", "1205", "deadlock"))
+            if not is_retryable or attempt == 2:
+                raise
+            time.sleep(0.025 * (attempt + 1))
 
 
 def list_active_editor_presence(
