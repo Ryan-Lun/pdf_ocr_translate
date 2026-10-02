@@ -177,16 +177,21 @@
                 </div>
               </div>
             </div>
-            <div class="glossary-classification-card">
+            <!-- <div class="glossary-classification-card"> -->
+            <div class="glossary-import-card glossary-tab-content">
               <div class="glossary-import-header">
                 <div>
-                  <h2>大量詞彙分類預覽</h2>
-                  <p class="glossary-library-form-note">非 strict_required 詞彙會由背景工作分批提出分類建議，確認後才寫入目前詞彙庫。</p>
+                  <h2>詞彙分類</h2>
                 </div>
               </div>
-              <div class="glossary-import-controls">
-                <input id="classificationPreviewFile" type="file" accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-                <button id="createClassificationPreviewBtn" class="ghost" type="button" data-write-control{% if not glossary_can_write %} hidden disabled aria-disabled="true"{% endif %}>建立分類預覽</button>
+              <div class="glossary-library-panel">
+                <div class="glossary-import-controls">
+                  <input id="classificationPreviewFile" type="file" accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                  <button id="createClassificationPreviewBtn" class="ghost" type="button" data-write-control{% if not glossary_can_write %} hidden disabled aria-disabled="true"{% endif %}>建立分類預覽</button>
+                </div>
+                <div class="glossary-library-form-note">
+                  <p><i class="bi bi-info-circle"></i> 非 strict_required 詞彙會由背景工作分批提出分類建議，確認後才寫入目前詞彙庫。</p>
+                </div>                
               </div>
               <div id="classificationPreviewStatus" class="glossary-status" role="status"></div>
               <div id="classificationPreviewPanel" hidden>
@@ -207,7 +212,7 @@
                   <button id="discardClassificationPreviewBtn" class="danger" type="button" data-write-control disabled{% if not glossary_can_write %} hidden aria-disabled="true"{% endif %}>捨棄預覽</button>
                 </div>
                 <div id="classificationPreviewRows" class="glossary-import-preview-content"></div>
-              </div>
+              </div>  
             </div>
           </div>
         </div>

@@ -254,7 +254,7 @@ def test_classification_job_records_one_safe_aggregated_alert_for_preview_fallba
         "external_service": "openai",
         "failure_kind": "provider_unavailable",
         "translation_provider": "cloud",
-        "deployment": state.DOC_TRANSLATE_MODEL,
+        "deployment": state.WORD_TRANSLATE_MODEL,
         "preview_id": created["id"],
         "library_id": library.library_id,
         "fallback_count": 2,
