@@ -1,11 +1,11 @@
 from __future__ import annotations
 import logging
-from pathlib import Path
 
 from .shared import (
     _can_view_active_editors,
     _current_access_scope,
     _current_editor_identity,
+    _empty_editor_page,
     _ensure_editor_page_image,
     _forbidden_json,
     _job_access_denied,
@@ -122,17 +122,7 @@ def job_data(job_id: str):
             if image_info:
                 image_name, image_size_px = image_info
                 image_url = url_for("jobs.job_file", job_id=job_id, filename=f"images/{image_name}")
-            # Unprocessed pages can still contain manual/region retranslation
-            # edits.  Build their editor payload from edits.json so those boxes
-            # remain visible after the editor reloads.
-            page = ocr.load_page_data(
-                Path(),
-                edits_boxes=edits_map.get(page_idx, []),
-                data={"page_index_0based": page_idx, "input_path": ""},
-            )
-            page["image_url"] = image_url
-            page["image_size_px"] = image_size_px
-            pages.append(page)
+            pages.append(_empty_editor_page(page_idx, image_url=image_url, image_size_px=image_size_px))
     else:
         pages = [pages_by_index[page_idx] for page_idx in sorted(pages_by_index)]
 
@@ -677,9 +667,7 @@ def _retranslate_boxes(
     meta = jobs.load_job_meta(job_dir) or {}
     source_lang = str(config.get("source_lang") or "auto")
     target_lang = str(config.get("target_lang") or "en")
-    # A job's model is the Batch API deployment.  Editor retries are real-time
-    # requests and must use the deployment configured for real-time PDF work.
-    model_name = str(state.PDF_REALTIME_TRANSLATE_MODEL or state.DOC_TRANSLATE_MODEL or config.get("model") or "")
+    model_name = str(config.get("model") or state.PDF_REALTIME_TRANSLATE_MODEL or state.DOC_TRANSLATE_MODEL)
     document_mode = batch.resolve_document_mode(
         config.get("document_mode") or meta.get("document_mode")
     )
@@ -913,7 +901,7 @@ def retranslate_region(job_id: str):
     meta = jobs.load_job_meta(job_dir) or {}
     source_lang = str(config.get("source_lang") or "auto")
     target_lang = str(config.get("target_lang") or "en")
-    model_name = str(state.PDF_REALTIME_TRANSLATE_MODEL or state.DOC_TRANSLATE_MODEL or config.get("model") or "")
+    model_name = str(config.get("model") or state.PDF_REALTIME_TRANSLATE_MODEL or state.DOC_TRANSLATE_MODEL)
     document_mode = batch.resolve_document_mode(
         config.get("document_mode") or meta.get("document_mode")
     )

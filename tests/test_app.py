@@ -1457,33 +1457,6 @@ def test_api_job_data_includes_unprocessed_pdf_pages(client, tmp_path, monkeypat
         ),
         encoding="utf-8",
     )
-    (job_dir / "edits.json").write_text(
-        json.dumps(
-            {
-                "pages": [
-                    {
-                        "page_index_0based": 2,
-                        "boxes": [
-                            {
-                                "id": 300000,
-                                "bbox": {"x": 20, "y": 30, "w": 80, "h": 40},
-                                "text": "manual region translation",
-                                "font_size": 25,
-                                "color": "#0000ff",
-                                "text_align": "left",
-                                "rotation": 0,
-                                "auto_generated": True,
-                                "no_clip": True,
-                            }
-                        ],
-                    }
-                ]
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
 
     resp = client.get(f"/api/job/{job_id}")
 
@@ -1493,9 +1466,7 @@ def test_api_job_data_includes_unprocessed_pdf_pages(client, tmp_path, monkeypat
     assert pages[0]["rec_polys"] == []
     assert pages[0]["image_url"]
     assert pages[1]["rec_texts"] == ["translated page"]
-    assert pages[2]["rec_texts"] == ["manual region translation"]
-    assert pages[2]["edit_texts"] == ["manual region translation"]
-    assert pages[2]["box_ids"] == [300000]
+    assert pages[2]["rec_polys"] == []
     assert pages[2]["image_url"]
     assert (job_dir / "images" / "editor_page_0001.png").exists()
     assert (job_dir / "images" / "editor_page_0003.png").exists()
@@ -2936,7 +2907,7 @@ def test_retranslate_region_replaces_overlapping_auto_boxes_only(client, tmp_pat
     assert boxes[2]["tm_source_text"] == "補翻來源第一行\n補翻來源第二行"
 
 
-def test_retranslate_region_uses_realtime_model_for_translation(client, tmp_path, monkeypatch):
+def test_retranslate_region_uses_job_model_for_translation(client, tmp_path, monkeypatch):
     job_id = "e" * 32
     job_dir = tmp_path / "jobs" / job_id
     job_dir.mkdir(parents=True)
@@ -3000,7 +2971,7 @@ def test_retranslate_region_uses_realtime_model_for_translation(client, tmp_path
 
     assert resp.status_code == 200
     assert captured["texts"] == ["補翻來源"]
-    assert captured["model_name"] == "realtime-model"
+    assert captured["model_name"] == "job-model"
 
 
 def test_region_ocr_preview_returns_image_and_ocr_text(client, tmp_path, monkeypatch):
