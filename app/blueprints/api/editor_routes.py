@@ -22,6 +22,7 @@ from .shared import (
     jsonify,
     logger,
     ocr,
+    realtime_translate,
     re,
     request,
     state,
@@ -171,10 +172,48 @@ def update_merge_notice(job_id: str, notice_id: str):
         abort(404)
     payload = request.get_json(force=True) or {}
     status = str(payload.get("status") or "").strip().lower()
-    updated = jobs.update_merge_notice_status(job_dir, notice_id, status)
+    decision = str(payload.get("decision") or "").strip() or None
+    manual_translation = payload.get("manual_translation", payload.get("translation"))
+    if manual_translation is not None:
+        manual_translation = str(manual_translation).strip()
+    if status == "accepted" and not manual_translation:
+        notice = next(
+            (item for item in jobs.load_merge_notices(job_dir) if item.get("notice_id") == notice_id),
+            None,
+        )
+        manual_translation = str((notice or {}).get("suggested_translation") or "").strip() or None
+    if status == "accepted" and not manual_translation:
+        return jsonify({"ok": False, "error": "接受合併前必須提供譯文。"}), 400
+    reviewer_work_id, reviewer_name = _current_editor_identity()
+    updated = jobs.update_merge_notice_status(
+        job_dir,
+        notice_id,
+        status,
+        decision=decision,
+        manual_translation=manual_translation,
+        reviewer={"work_id": reviewer_work_id, "display_name": reviewer_name},
+    )
     if updated is None:
-        return jsonify({"ok": False, "error": "Merge notice not found or invalid status."}), 400
-    return jsonify({"ok": True, "notice": updated})
+        return jsonify({"ok": False, "error": "找不到合併候選或狀態不合法。"}), 400
+
+    review_status = "awaiting_merge_review"
+    if jobs.pending_merge_notice_count(job_dir) == 0:
+        # Minimal route tests may only exercise notice persistence without a full OCR job.
+        if (job_dir / "batch_config.json").exists() and (job_dir / "ocr_json").exists():
+            try:
+                review_status = realtime_translate.resume_after_merge_review(job_id, job_dir)
+            except Exception as exc:
+                diagnostics.log_exception(
+                    logger,
+                    logging.ERROR,
+                    "merge_review_resume_failed",
+                    exc,
+                    component="editor.merge_review",
+                    stage="resume",
+                    job_id=job_id,
+                )
+                return jsonify({"ok": False, "error": diagnostics.safe_api_error(exc, fallback="合併審核後重新產生 PDF 失敗。")}), 500
+    return jsonify({"ok": True, "notice": updated, "review_status": review_status, "merge_notices": jobs.load_merge_notices(job_dir)})
 
 
 @api_bp.route("/job/<job_id>/batch-translate", methods=["POST"], endpoint="batch_translate")

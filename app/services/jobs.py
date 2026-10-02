@@ -19,6 +19,7 @@ DB_STATUS_BY_BATCH = {
     "running": "running",
     "queued": "queued",
     "completed": "completed",
+    "completed_with_warnings": "completed",
     "failed": "failed",
     "canceled": "cancelled",
     "cancelled": "cancelled",
@@ -343,6 +344,8 @@ def map_status_display(job_type: str, status: str, stage: str) -> tuple[str, str
         return "cancelled", "取消中"
     if normalized_status == "cancelled":
         return "cancelled", "已取消"
+    if normalized_status == "completed_with_warnings":
+        return "completed_with_warnings", "完成（有警告）"
     if normalized_status == "completed":
         return "completed", "完成"
     if normalized_status == "awaiting_merge_review":
@@ -1344,7 +1347,7 @@ def load_batch_config(job_dir_path: Path) -> dict[str, Any] | None:
 
 def _batch_stage_for_status(status: str) -> str:
     normalized = status.lower()
-    if normalized == "completed":
+    if normalized in {"completed", "completed_with_warnings"}:
         return "completed"
     return "translate"
 
@@ -1402,7 +1405,10 @@ def build_batch_status(job_dir_path: Path) -> dict[str, Any]:
     record = job_store.get_job(job_id)
     if record is None:
         return status
+    snapshot_status = str(status.get("status") or "").strip().lower()
     status["status"] = _batch_status_from_record(record)
+    if status["status"] == "completed" and snapshot_status == "completed_with_warnings":
+        status["status"] = "completed_with_warnings"
     status["job_status"] = record.status
     status["job_stage"] = record.stage
     status["progress"] = record.progress
@@ -1413,7 +1419,7 @@ def build_batch_status(job_dir_path: Path) -> dict[str, Any]:
     )
     if record.error_message:
         status["error"] = sanitize_job_message(record.error_message)
-    elif status["status"] in {"completed", "queued", "not_started", "awaiting_merge_review"}:
+    elif status["status"] in {"completed", "completed_with_warnings", "queued", "not_started", "awaiting_merge_review"}:
         status.pop("error", None)
     return status
 
@@ -1541,6 +1547,18 @@ def upsert_merge_notice(job_dir_path: Path, notice: dict[str, Any]) -> dict[str,
         if str(existing.get("notice_id") or "") != notice_id:
             continue
         preserved_status = str(existing.get("status") or "pending").strip().lower() or "pending"
+        if preserved_status != "pending" and payload["status"] == "pending":
+            retry_index = 1
+            base_notice_id = notice_id
+            existing_ids = {str(item.get("notice_id") or "") for item in notices}
+            retry_id = f"{base_notice_id}__retry_{retry_index}"
+            while retry_id in existing_ids:
+                retry_index += 1
+                retry_id = f"{base_notice_id}__retry_{retry_index}"
+            payload["notice_id"] = retry_id
+            notices.append(payload)
+            write_merge_notices(job_dir_path, notices)
+            return payload
         payload["status"] = preserved_status if preserved_status != "pending" else payload["status"]
         payload["created_at"] = existing.get("created_at") or payload.get("created_at") or payload["updated_at"]
         notices[idx] = payload
@@ -1552,7 +1570,15 @@ def upsert_merge_notice(job_dir_path: Path, notice: dict[str, Any]) -> dict[str,
     return payload
 
 
-def update_merge_notice_status(job_dir_path: Path, notice_id: str, status: str) -> dict[str, Any] | None:
+def update_merge_notice_status(
+    job_dir_path: Path,
+    notice_id: str,
+    status: str,
+    *,
+    decision: str | None = None,
+    manual_translation: str | None = None,
+    reviewer: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     normalized_notice_id = str(notice_id or "").strip()
     normalized_status = str(status or "").strip().lower()
     if not normalized_notice_id or normalized_status not in {"pending", "accepted", "rejected"}:
@@ -1564,6 +1590,18 @@ def update_merge_notice_status(job_dir_path: Path, notice_id: str, status: str) 
         updated = dict(notice)
         updated["status"] = normalized_status
         updated["updated_at"] = time.time()
+        if normalized_status == "accepted":
+            updated["decision"] = str(decision or "accept_merge").strip() or "accept_merge"
+            if manual_translation is not None:
+                updated["manual_translation"] = str(manual_translation).strip()
+        elif normalized_status == "rejected":
+            updated["decision"] = str(decision or "retranslate_segments").strip() or "retranslate_segments"
+        if reviewer:
+            updated["reviewer"] = {
+                "work_id": str(reviewer.get("work_id") or "").strip(),
+                "display_name": str(reviewer.get("display_name") or "").strip(),
+            }
+        updated["reviewed_at"] = datetime.now(timezone.utc).isoformat()
         notices[idx] = updated
         write_merge_notices(job_dir_path, notices)
         return updated

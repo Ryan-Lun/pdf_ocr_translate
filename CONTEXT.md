@@ -143,3 +143,27 @@ _Avoid_: Fuzzy match, Reference match
 **TM Reference**:
 A similar approved Translation Memory entry shown to the language model for consistency guidance while translating the current source segment.
 _Avoid_: Exact match, Required glossary term, Automatic replacement
+
+**Translation Merge Anomaly**:
+An operational translation-quality event where a model response does not map one-to-one to the expected source segments, such as missing, extra, duplicated, or merged segment output. It is not by itself a system failure.
+_Avoid_: Manual merge request, System Error, Automatic merge
+
+**Auto Merge Resolution**:
+A high-confidence system decision that maps one model translation to a contiguous group of same-page source segments without requiring user approval.
+_Avoid_: Accepted Merge, Manual Merge Review, Guess
+
+**Canonical Segment**:
+The first source segment in a resolved merge group that owns the merged translation, source position, and final PDF writeback bounding box.
+_Avoid_: Primary OCR box, Union bounding box, First response item
+
+**Reserved Segment**:
+A source segment covered by an Auto Merge Resolution that must not receive a later translation because its content is represented by the Canonical Segment.
+_Avoid_: Deleted segment, Skipped segment, Missing translation
+
+**Unmapped Translation**:
+Model output that cannot be assigned to an expected source segment or a high-confidence contiguous merge group. It remains available for editor correction and must not be inserted into another segment automatically.
+_Avoid_: Dropped output, Invalid translation, Fallback translation
+
+**Translation Warning**:
+A non-system translation-quality signal that permits the job to complete and enter the editor, such as an unresolved merge anomaly, unmapped output, or Stage 2 fallback. It is distinct from an External-Service Retry Exhaustion and a Background-Process Failure.
+_Avoid_: System Error, Job Failure, Alert

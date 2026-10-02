@@ -1319,11 +1319,20 @@ def build_jsonl_text_from_translations(translations: dict[str, str]) -> str:
 
 
 def load_realtime_debug_translations(job_dir: Path) -> dict[str, str]:
-    root = job_dir / "realtime_debug" / "chunks"
-    if not root.exists():
-        return {}
+    # Realtime writes mirrored debug artifacts to both roots. Recovery must read
+    # both so a deployment or older task cannot lose completed chunk results.
+    roots = (
+        job_dir / "realtime_debug" / "chunks",
+        job_dir / "output" / "realtime_debug" / "chunks",
+    )
     translations: dict[str, str] = {}
-    for path in sorted(root.rglob("parsed_translations.json")):
+    paths = sorted(
+        path
+        for root in roots
+        if root.exists()
+        for path in root.rglob("parsed_translations.json")
+    )
+    for path in paths:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
@@ -1766,7 +1775,8 @@ def finalize_translation_job(
     logger.info("Translation wrote edits.json=%s", edits_path.resolve())
     ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     logger.info("Translation wrote edited.pdf job_id=%s backend=%s", job_id, backend_id)
-    jobs.write_batch_status(job_dir, "completed", **status_meta, batch_id=backend_id)
+    completion_status = str(status_meta.get("completion_status") or "completed")
+    jobs.write_batch_status(job_dir, completion_status, **status_meta, batch_id=backend_id)
     now_ts = time.time()
     jobs.set_job_state(
         job_dir,
@@ -1774,7 +1784,10 @@ def finalize_translation_job(
         stage="completed",
         progress=100.0,
         completed_at=now_ts,
-        extra_meta={"translate_completed_at": now_ts},
+        extra_meta={
+            "translate_completed_at": now_ts,
+            "completion_status": completion_status,
+        },
     )
     translation_memory.record_artifact_usage_from_files(job_dir)
 

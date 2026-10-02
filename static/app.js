@@ -81,6 +81,7 @@ const refreshConsistencyBtn = document.getElementById("refreshConsistencyBtn");
 const mergeNoticeSectionEl = document.getElementById("mergeNoticeSection");
 const mergeNoticeSummaryEl = document.getElementById("mergeNoticeSummary");
 const mergeNoticeListEl = document.getElementById("mergeNoticeList");
+const closeMergeReviewBtn = document.getElementById("closeMergeReview");
 const consistencySummaryEl = document.getElementById("consistencySummary");
 const consistencyListEl = document.getElementById("consistencyList");
 const consistencyDetailEl = document.getElementById("consistencyDetail");
@@ -257,6 +258,10 @@ function setSidebarSection(targetId) {
     refreshAllConsistencyPanels();
   }
 }
+
+closeMergeReviewBtn?.addEventListener("click", () => {
+  setSidebarSection("sidebarPagesSection");
+});
 
 function syncViewModeButton() {
   if (!toggleViewModeBtn) return;
@@ -759,19 +764,33 @@ function formatMergeNoticeScope(notice) {
   return `第 ${primaryPage + 1} 頁 -> 第 ${secondaryPage + 1} 頁`;
 }
 
-async function updateMergeNoticeStatus(noticeId, status) {
+function mergeNoticeBoxSummary(notice, role) {
+  const pageIdx = Number(notice?.[`${role}_page_index_0based`]);
+  const boxId = Number(notice?.[`${role}_box_id`]);
+  const box = state.pages[pageIdx]?.boxes.find((item) => item.id === boxId);
+  const bbox = box?.bbox;
+  if (!bbox) return `第 ${Number.isFinite(pageIdx) ? pageIdx + 1 : "?"} 頁 / box ${Number.isFinite(boxId) ? boxId : "?"}`;
+  return `第 ${pageIdx + 1} 頁 / box ${boxId} (${Math.round(bbox.x)}, ${Math.round(bbox.y)}, ${Math.round(bbox.w)}, ${Math.round(bbox.h)})`;
+}
+
+async function updateMergeNoticeStatus(noticeId, status, options = {}) {
   const jobId = document.body.dataset.jobId;
-  if (!jobId || !noticeId) return false;
+  if (!jobId || !noticeId) return null;
   try {
     const res = await fetch(`/api/job/${jobId}/merge-notices/${encodeURIComponent(noticeId)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...options }),
     });
-    if (!res.ok) return false;
     const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setStatus(payload.error || "更新合併審核失敗");
+      return null;
+    }
     const notice = payload.notice || null;
-    if (notice) {
+    if (Array.isArray(payload.merge_notices)) {
+      state.mergeNotices = payload.merge_notices;
+    } else if (notice) {
       const idx = state.mergeNotices.findIndex((item) => item.notice_id === notice.notice_id);
       if (idx >= 0) {
         state.mergeNotices[idx] = notice;
@@ -780,10 +799,39 @@ async function updateMergeNoticeStatus(noticeId, status) {
       }
     }
     renderMergeNotices();
-    return true;
+    return payload;
   } catch (error) {
-    return false;
+    setStatus("更新合併審核失敗");
+    return null;
   }
+}
+
+async function refreshAfterMergeReview(payload, actionLabel) {
+  const jobId = document.body.dataset.jobId;
+  if (!payload || !jobId) return false;
+  const pendingCount = (state.mergeNotices || []).filter(
+    (notice) => (notice?.status || "pending") === "pending",
+  ).length;
+  if (pendingCount > 0) {
+    setStatus(`${actionLabel}，仍有 ${pendingCount} 筆候選待確認`);
+    return true;
+  }
+
+  if (payload.review_status === "completed") {
+    setStatus("人工合併審核完成，正在載入最終 PDF...");
+    await loadJobData(jobId, { preserveActivePage: true });
+    setStatus("人工合併審核完成，最終 PDF 已更新");
+    return true;
+  }
+
+  if (payload.review_status === "running" || payload.review_status === "queued") {
+    setStatus("正在套用人工合併審核結果...");
+    setTimeout(() => pollBatchStatus(jobId), 500);
+    return true;
+  }
+
+  setStatus(`${actionLabel}，等待重新翻譯或人工確認`);
+  return true;
 }
 
 function focusMergeNotice(notice) {
@@ -838,13 +886,27 @@ function renderMergeNotices() {
     sourceBody.className = "merge-notice-card__body";
     sourceBody.textContent = notice.source_text || "";
 
+    const segmentsLabel = document.createElement("p");
+    segmentsLabel.className = "merge-notice-card__label";
+    segmentsLabel.textContent = "受影響文字框";
+
+    const segmentsBody = document.createElement("pre");
+    segmentsBody.className = "merge-notice-card__body";
+    segmentsBody.textContent = [
+      `${notice.primary_custom_id || "primary"}: ${notice.primary_source_text || ""}`,
+      `${notice.secondary_custom_id || "secondary"}: ${notice.secondary_source_text || ""}`,
+      `bbox: ${mergeNoticeBoxSummary(notice, "primary")} / ${mergeNoticeBoxSummary(notice, "secondary")}`,
+      `風險：${notice.risk_reason || "missing_expected_segment_ids"}`,
+    ].join("\n");
+
     const targetLabel = document.createElement("p");
     targetLabel.className = "merge-notice-card__label";
-    targetLabel.textContent = "模型合併後譯文";
+    targetLabel.textContent = "合併後譯文（可修改）";
 
-    const targetBody = document.createElement("pre");
-    targetBody.className = "merge-notice-card__body";
-    targetBody.textContent = notice.suggested_translation || "";
+    const targetBody = document.createElement("textarea");
+    targetBody.className = "merge-notice-card__body merge-notice-card__editor";
+    targetBody.rows = 4;
+    targetBody.value = notice.manual_translation || notice.suggested_translation || "";
 
     const actions = document.createElement("div");
     actions.className = "button-row merge-notice-card__actions";
@@ -858,19 +920,30 @@ function renderMergeNotices() {
     const acceptBtn = document.createElement("button");
     acceptBtn.type = "button";
     acceptBtn.className = "primary";
-    acceptBtn.textContent = "標記已處理";
+    acceptBtn.textContent = "接受合併";
     acceptBtn.addEventListener("click", async () => {
-      const ok = await updateMergeNoticeStatus(notice.notice_id, "accepted");
-      setStatus(ok ? "已標記為處理完成" : "更新合併提醒失敗");
+      acceptBtn.disabled = true;
+      setStatus("正在套用接受的合併結果...");
+      const payload = await updateMergeNoticeStatus(notice.notice_id, "accepted", {
+        decision: "accept_merge",
+        manual_translation: targetBody.value,
+      });
+      acceptBtn.disabled = false;
+      await refreshAfterMergeReview(payload, "已接受合併候選");
     });
 
     const rejectBtn = document.createElement("button");
     rejectBtn.type = "button";
     rejectBtn.className = "ghost";
-    rejectBtn.textContent = "忽略";
+    rejectBtn.textContent = "拒絕並逐段重翻";
     rejectBtn.addEventListener("click", async () => {
-      const ok = await updateMergeNoticeStatus(notice.notice_id, "rejected");
-      setStatus(ok ? "已忽略此合併提醒" : "更新合併提醒失敗");
+      rejectBtn.disabled = true;
+      setStatus("正在重新翻譯受影響段落...");
+      const payload = await updateMergeNoticeStatus(notice.notice_id, "rejected", {
+        decision: "retranslate_segments",
+      });
+      rejectBtn.disabled = false;
+      await refreshAfterMergeReview(payload, "已提交逐段重翻決策");
     });
 
     actions.appendChild(inspectBtn);
@@ -880,6 +953,8 @@ function renderMergeNotices() {
     card.appendChild(title);
     card.appendChild(sourceLabel);
     card.appendChild(sourceBody);
+    card.appendChild(segmentsLabel);
+    card.appendChild(segmentsBody);
     card.appendChild(targetLabel);
     card.appendChild(targetBody);
     card.appendChild(actions);
