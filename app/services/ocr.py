@@ -634,13 +634,67 @@ def iter_merged_cells(pp_page: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 def load_page_json_data(job_dir: Path, page_idx: int) -> dict[str, Any]:
     json_dir = job_dir / "ocr_json"
-    if not json_dir.exists():
-        raise FileNotFoundError(f"Missing OCR JSON directory: {json_dir}")
-    for path in sorted(json_dir.glob("*_res_with_pdf_coords.json")):
+    json_paths = sorted(json_dir.glob("*_res_with_pdf_coords.json")) if json_dir.exists() else []
+    for path in json_paths:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if int(data.get("page_index_0based", -1)) == int(page_idx):
+        raw_page_idx = data.get("page_index_0based")
+        if raw_page_idx is None:
+            candidate_page_idx = infer_page_index_from_name(path.name)
+        else:
+            try:
+                candidate_page_idx = int(raw_page_idx)
+            except (TypeError, ValueError):
+                candidate_page_idx = infer_page_index_from_name(path.name)
+        if candidate_page_idx == int(page_idx):
             return data
-    raise FileNotFoundError(f"OCR page JSON not found for page {page_idx}")
+    # Page-filtered jobs may not contain OCR JSON for the other PDF pages.
+    # They still have rendered editor images, which are sufficient for region OCR.
+    image_candidates = (
+        job_dir / "images" / f"editor_page_{int(page_idx) + 1:04d}.png",
+        job_dir / "images" / f"page_{int(page_idx) + 1:04d}.png",
+    )
+    for image_path in image_candidates:
+        if image_path.exists():
+            return {
+                "page_index_0based": int(page_idx),
+                "input_path": str(image_path),
+            }
+    image_path = render_region_ocr_page_image(job_dir, page_idx)
+    return {
+        "page_index_0based": int(page_idx),
+        "input_path": str(image_path),
+    }
+
+
+def render_region_ocr_page_image(job_dir: Path, page_idx: int, *, dpi: int = 200) -> Path:
+    """Render an unprocessed PDF page so it can be used by region OCR."""
+    if page_idx < 0:
+        raise ValueError("Page index must not be negative.")
+    source_pdf_path = job_dir / f"{job_dir.name}.pdf"
+    if not source_pdf_path.exists():
+        raise FileNotFoundError(f"Original PDF not found for page {page_idx}: {source_pdf_path}")
+
+    images_dir = job_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    image_path = images_dir / f"editor_page_{page_idx + 1:04d}.png"
+    try:
+        document = fitz.open(source_pdf_path)
+        try:
+            if page_idx >= document.page_count:
+                raise ValueError(f"PDF page not found for page {page_idx}")
+            page = document.load_page(page_idx)
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(dpi / 72.0, dpi / 72.0), alpha=False)
+            try:
+                pixmap.save(image_path.as_posix())
+            finally:
+                pixmap = None
+        finally:
+            document.close()
+    except (FileNotFoundError, ValueError):
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"Failed to render PDF page {page_idx} for region OCR.") from exc
+    return image_path
 
 
 def resolve_page_image_path(job_dir: Path, page_data: dict[str, Any]) -> Path:
@@ -832,6 +886,30 @@ def load_page_transforms(job_dir: Path) -> dict[int, dict[str, Any]]:
     return mapping
 
 
+def build_page_transform_from_rendered_image(
+    job_dir: Path,
+    page_idx: int,
+    page: fitz.Page,
+) -> dict[str, float | int]:
+    """Build the editor-image to PDF mapping for a page without OCR JSON."""
+    image_path = job_dir / "images" / f"editor_page_{page_idx + 1:04d}.png"
+    if not image_path.exists():
+        image_path = job_dir / "images" / f"page_{page_idx + 1:04d}.png"
+    if not image_path.exists():
+        image_path = render_region_ocr_page_image(job_dir, page_idx)
+    pixmap = fitz.Pixmap(image_path.as_posix())
+    try:
+        return {
+            "img_w": float(pixmap.width),
+            "img_h": float(pixmap.height),
+            "page_w": float(page.rect.width),
+            "page_h": float(page.rect.height),
+            "rotation": int(page.rotation or 0),
+        }
+    finally:
+        pixmap = None
+
+
 def apply_edits_to_pdf(job_id: str, job_dir: Path, edits: dict[str, Any]) -> Path:
     from ocr_pipeline.pipeline import px_point_to_pdf_pt
 
@@ -840,8 +918,6 @@ def apply_edits_to_pdf(job_id: str, job_dir: Path, edits: dict[str, Any]) -> Pat
         raise FileNotFoundError(f"Missing PDF: {pdf_path}")
 
     page_transforms = load_page_transforms(job_dir)
-    if not page_transforms:
-        raise RuntimeError("Missing OCR coord transform data.")
 
     pages_by_index = {
         int(p.get("page_index_0based", 0)): p
@@ -861,7 +937,7 @@ def apply_edits_to_pdf(job_id: str, job_dir: Path, edits: dict[str, Any]) -> Pat
             continue
         transform = page_transforms.get(page_idx)
         if not transform:
-            continue
+            transform = build_page_transform_from_rendered_image(job_dir, page_idx, page)
         img_w = float(transform.get("img_w", 0.0))
         img_h = float(transform.get("img_h", 0.0))
         page_w = float(transform.get("page_w", 0.0))

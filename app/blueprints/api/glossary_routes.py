@@ -629,7 +629,7 @@ def glossary_retranslate(job_id: str):
     config = jobs.load_batch_config(job_dir) or {}
     source_lang = str(config.get("source_lang") or "auto")
     target_lang = str(config.get("target_lang") or "en")
-    model_name = str(config.get("model") or state.PDF_REALTIME_TRANSLATE_MODEL or state.DOC_TRANSLATE_MODEL)
+    model_name = str(state.PDF_REALTIME_TRANSLATE_MODEL or state.DOC_TRANSLATE_MODEL or config.get("model") or "")
     system_prompt = config.get("system_prompt") or batch.resolve_batch_prompt(target_lang)
 
     edits_map = jobs.load_edits_map(job_dir)
