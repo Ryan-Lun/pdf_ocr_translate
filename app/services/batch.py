@@ -906,13 +906,28 @@ def translate_texts_for_region(
                 attempt_prompt = "\n\n".join(
                     [final_prompt, _build_missing_required_terms_prompt(last_missing_required_terms)]
                 ).strip()
-            response = client.responses.create(
-                model=model_name,
-                instructions=attempt_prompt,
-                input=protected_source,
-            )
+            try:
+                response = client.responses.create(
+                    model=model_name,
+                    instructions=attempt_prompt,
+                    input=protected_source,
+                )
+                response_text = response.output_text
+            except Exception as exc:
+                # Some Azure deployments expose chat/completions only and
+                # reject the Responses operation with a 400 user_error.
+                if "current operation is not allowed in this deployment" not in str(exc).lower():
+                    raise
+                response = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": attempt_prompt},
+                        {"role": "user", "content": protected_source},
+                    ],
+                )
+                response_text = response.choices[0].message.content
             translated = glossary.restore_protected_glossary_terms(
-                str(response.output_text or "").strip(),
+                str(response_text or "").strip(),
                 glossary_application,
             )
             normalized_translated = normalize_text(translated)

@@ -223,3 +223,46 @@ def test_apply_edits_to_pdf_uses_tight_line_height_for_multiline_text(tmp_path: 
     first_y = lines[0]["bbox"][1]
     second_y = lines[1]["bbox"][1]
     assert 20.0 <= (second_y - first_y) <= 29.0
+
+
+def test_apply_edits_to_pdf_adds_text_to_unprocessed_pdf_page(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(ocr.job_store, "register_artifact", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ocr, "resolve_fontfile", lambda target_lang=None: None)
+    job_id = "job-unprocessed-page"
+    job_dir = tmp_path / job_id
+    job_dir.mkdir()
+
+    doc = fitz.open()
+    doc.new_page(width=200, height=200)
+    doc.new_page(width=200, height=200)
+    doc.save((job_dir / f"{job_id}.pdf").as_posix())
+    doc.close()
+
+    edited_pdf = ocr.apply_edits_to_pdf(
+        job_id,
+        job_dir,
+        {
+            "pages": [
+                {
+                    "page_index_0based": 1,
+                    "boxes": [
+                        {
+                            "bbox": {"x": 30, "y": 30, "w": 250, "h": 60},
+                            "text": "added on unprocessed page",
+                            "font_size": 24,
+                            "color": "#000000",
+                            "text_align": "left",
+                            "rotation": 0,
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    out_doc = fitz.open(edited_pdf.as_posix())
+    page_text = out_doc[1].get_text()
+    out_doc.close()
+
+    assert "added on unprocessed page" in " ".join(page_text.split())
+    assert (job_dir / "images" / "editor_page_0002.png").exists()
