@@ -49,6 +49,8 @@ def configure_process_logging(
     )
 
     root_logger.setLevel(settings["level"])
+    for logger_name in ("httpx", "httpcore"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
     if settings["log_to_file"]:
         _ensure_file_handler(
             root_logger,

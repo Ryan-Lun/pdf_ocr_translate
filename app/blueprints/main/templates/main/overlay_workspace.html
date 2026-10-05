@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>文件翻譯系統 - PDF 原版面翻譯</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" data-local-href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css') }}" onerror="this.onerror=null;this.href=this.dataset.localHref;" />
-    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" data-local-href="{{ static_asset_url('vendor/bootstrap-icons/bootstrap-icons.min.css') }}" onerror="this.onerror=null;this.href=this.dataset.localHref;" />
+    <link rel="stylesheet" href="{{ static_asset_url('app.css') }}" />
   </head>
   <body class="home has-global-nav">
     {% set nav_section = 'overlay' %}
@@ -89,6 +89,15 @@
               </select>
             </label>
             <label>
+              <span>部門詞彙庫</span>
+              <select name="department_glossary_library_id" required>
+                <option value="" selected>請選擇部門詞彙庫</option>
+                {% for library in department_glossary_libraries %}
+                <option value="{{ library.library_id }}">{{ library.name }} ({{ library.department_code }})</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>
               <span>翻譯模型</span>
               <select id="translateModelSelect" name="model">
                 <option value="{{ batch_model }}" data-mode="batch" selected>{{ batch_model }}</option>
@@ -105,7 +114,7 @@
             <p><code>一般文件</code><br>中英文翻譯對照檢查，如果已經有英文翻譯就不翻譯<br>適用 Q-2305, Q-2005 格式的文件</p>
             <p><code>一般文件（中文必翻）</code><br>不做中英文翻譯對照檢查，只要包含中文就翻譯</p>
             <p><code>掃描文件</code><br>適用頁面以掃描為主的文件<br>(Q-2024, Q-2031, Q-2112, Q-2034, Q-2255, Q-2350, Q-2060)</p>
-            <p><code>其他文件</code><br>適用非既有格式的文件，只有此模式會使用來源語言設定</p>
+            <p><code>其他文件</code><br>適用非既有格式的文件，只有此模式會使用來源語言設定，目前支援語種為繁體中文、簡體中文、英文與日文</p>
           </div>
           <button class="primary" type="submit">開始翻譯</button>
         </form>
@@ -158,8 +167,11 @@
         <div id="jobsPagination" class="jobs-pagination"></div>
       </section>
     </main>
-    <script src="{{ url_for('static', filename='upload_files.js') }}"></script>
-    <script src="{{ url_for('static', filename='job_filters.js') }}"></script>
+{% if auth_enabled and current_user %}
+    <script src="{{ static_asset_url('session_client.js') }}"></script>
+{% endif %}
+    <script src="{{ static_asset_url('upload_files.js') }}"></script>
+    <script src="{{ static_asset_url('job_filters.js') }}"></script>
     <script>
       const jobsList = document.getElementById("jobsList");
       const jobsEmpty = document.getElementById("jobsEmpty");
@@ -229,6 +241,10 @@
 
       function isActiveJob(job) {
         return ["queued", "running", "cancel_requested"].includes(job.job_status);
+      }
+
+      function requiresMergeReview(job) {
+        return job.job_status === "awaiting_merge_review" || job.merge_review_required === true;
       }
 
       function formatTranslateMode(mode) {
@@ -307,6 +323,10 @@
           ? job.recent_warnings.map((warning) => warning.message).filter(Boolean).slice(-3)
           : [];
         if (!warningMessages.length && job.last_warning) warningMessages.push(job.last_warning);
+        if (requiresMergeReview(job)) {
+          const count = Number(job.merge_review_pending_count || 0);
+          warningMessages.unshift(`需要人工合併確認${count ? `（${count} 筆）` : ""}，請進入編輯頁處理。`);
+        }
         if (!warningMessages.length) return false;
         notice.classList.add("job-notice--warning");
         const title = document.createElement("div");
@@ -425,7 +445,7 @@
           if ((job.job_status === "failed" || job.status_code === "failed") && job.error) {
             notice.classList.add("job-notice--error");
             notice.textContent = `錯誤原因：${job.error}`;
-          } else if (isActiveJob(job) || ["failed", "cancelled"].includes(job.job_status)) {
+          } else if (isActiveJob(job) || requiresMergeReview(job) || ["failed", "cancelled"].includes(job.job_status)) {
             renderWarningNotice(notice, job);
           }
 
@@ -464,14 +484,14 @@
             actions.appendChild(pendingEdit);
           }
 
-          if (job.edited_pdf_url) {
+          if (!requiresMergeReview(job) && job.edited_pdf_url) {
             const downloadLink = document.createElement("a");
             downloadLink.href = `${job.edited_pdf_url}?download=1`;
             downloadLink.textContent = "下載已翻譯文件";
             downloadLink.className = "ghost";
             downloadLink.download = job.download_name || `${job.job_id}.pdf`;
             actions.appendChild(downloadLink);
-          } else if (!isActiveJob(job) && job.debug_pdf_url) {
+          } else if (!requiresMergeReview(job) && !isActiveJob(job) && job.debug_pdf_url) {
             const fallbackDownloadLink = document.createElement("a");
             fallbackDownloadLink.href = `${job.debug_pdf_url}?download=1`;
             fallbackDownloadLink.textContent = "下載已翻譯文件";

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -12,7 +11,9 @@ from flask import current_app, has_app_context, has_request_context, request
 from flask_login import current_user
 from sqlalchemy import func, or_, select
 
-from . import job_store, state
+from . import alerts, diagnostics, job_store, state
+
+logger = logging.getLogger(__name__)
 
 _SYSTEM_ERROR_LEVEL_ORDER = {
     "DEBUG": 10,
@@ -92,28 +93,58 @@ def record_system_error(
     if not should_persist_system_error(normalized_level):
         return False
 
-    payload = dict(detail or {})
-    error_type = ""
-    if exc is not None:
-        error_type = exc.__class__.__name__
-        payload.setdefault("exception_message", str(exc))
-        payload.setdefault("traceback", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).strip())
+    cleaned_component = _clean_text(component) or "unknown"
+    cleaned_job_id = _clean_job_id(job_id)
+    try:
+        payload = diagnostics.build_safe_diagnostic_summary(
+            component=cleaned_component,
+            detail=detail,
+            exc=exc,
+            job_id=cleaned_job_id,
+        )
+    except Exception:
+        payload = diagnostics.minimum_safe_diagnostic_summary(
+            component=cleaned_component,
+            job_id=cleaned_job_id,
+        )
+    error_type = str(payload.get("error_type") or "")
+    cleaned_message = diagnostics.sanitize_message(message) or "System error"
+    log_detail = diagnostics.format_logfmt(payload)
+    exception_context, exception_message = diagnostics.split_exception_message(exc) if exc is not None else ("", "")
+    if exception_context:
+        logger.error(
+            "system_error %s error_context=%s error_message=%s",
+            log_detail,
+            diagnostics.format_logfmt_value(exception_context),
+            diagnostics.format_logfmt_value(exception_message),
+        )
+    elif exception_message:
+        logger.error(
+            "system_error %s error_message=%s",
+            log_detail,
+            diagnostics.format_logfmt_value(exception_message),
+        )
+    else:
+        logger.error("system_error %s", log_detail)
+    request_path = _request_path(include_query=False)
+    remote_addr = _remote_addr()
 
     record = job_store.SystemErrorLogRecord(
         created_at=job_store.utcnow(),
         level=normalized_level,
-        component=_clean_text(component) or "unknown",
-        message=(_clean_text(message) or "System error")[:500],
+        component=cleaned_component,
+        message=cleaned_message,
         error_type=error_type or None,
         detail_json=_json_dumps(payload),
-        job_id=_clean_job_id(job_id),
-        request_path=_request_path(),
-        remote_addr=_remote_addr(),
+        job_id=cleaned_job_id,
+        request_path=request_path,
+        remote_addr=remote_addr,
     )
+    persisted = False
     try:
         with job_store.session_scope() as session:
             session.add(record)
-        return True
+        persisted = True
     except Exception:
         _logger_exception("Failed to persist system error log")
         _append_fallback_jsonl(
@@ -121,17 +152,25 @@ def record_system_error(
             {
                 "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "level": normalized_level,
-                "component": record.component,
-                "message": record.message,
+                "component": cleaned_component,
+                "message": cleaned_message,
                 "error_type": error_type,
                 "detail": payload,
-                "job_id": _clean_job_id(job_id),
-                "request_path": _request_path(),
-                "remote_addr": _remote_addr(),
+                "job_id": cleaned_job_id,
+                "request_path": request_path,
+                "remote_addr": remote_addr,
                 "fallback": True,
             },
         )
-        return False
+
+    _send_system_error_alert(
+        component=cleaned_component,
+        message=cleaned_message,
+        error_type=error_type,
+        job_id=cleaned_job_id,
+        detail=payload,
+    )
+    return persisted
 
 
 def list_audit_logs(
@@ -253,6 +292,28 @@ def should_persist_system_error(level: str) -> bool:
     return _system_error_level_value(level) >= _system_error_level_value(_system_error_db_min_level())
 
 
+def _send_system_error_alert(
+    *,
+    component: str,
+    message: str,
+    error_type: str,
+    job_id: str | None,
+    detail: dict[str, Any],
+) -> None:
+    config = current_app.config if has_app_context() else alerts.state_alert_config()
+    try:
+        alerts.send_teams_alert(
+            config,
+            source=component,
+            message=message,
+            exception_type=error_type,
+            job_id=job_id,
+            detail=detail,
+        )
+    except Exception:
+        _logger_exception("Failed to send Teams Alert for system error")
+
+
 def _cleanup_records(model, *, retention_days: int, dry_run: bool) -> dict[str, Any]:
     days = int(retention_days)
     if days <= 0:
@@ -372,9 +433,11 @@ def _clean_job_id(value: str | None) -> str | None:
     return cleaned or None
 
 
-def _request_path() -> str | None:
+def _request_path(*, include_query: bool = True) -> str | None:
     if not has_request_context():
         return None
+    if not include_query:
+        return request.path
     query = request.query_string.decode("utf-8", errors="ignore")
     return f"{request.path}?{query}" if query else request.path
 
@@ -420,6 +483,6 @@ def _fallback_log_dir() -> Path:
 
 def _logger_exception(message: str) -> None:
     if has_app_context():
-        current_app.logger.exception(message)
+        current_app.logger.error("audit_fallback_failed event=%s", diagnostics.sanitize_message(message))
         return
-    logging.getLogger(__name__).exception(message)
+    logging.getLogger(__name__).error("audit_fallback_failed event=%s", diagnostics.sanitize_message(message))

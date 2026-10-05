@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import datetime
 import json
@@ -6,6 +6,7 @@ import logging
 import re
 import time
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any
 
 from lang_utils import (
@@ -14,9 +15,56 @@ from lang_utils import (
     traditional_chinese_instruction,
 )
 
-from . import document_terms, glossary, jobs, ocr, openai_config, state, translation_memory
+from . import (
+    audit_service,
+    diagnostics,
+    document_terms,
+    external_failures,
+    glossary,
+    jobs,
+    ocr,
+    openai_config,
+    state,
+    translation_memory,
+    translation_post_edit,
+)
 
 logger = logging.getLogger(__name__)
+REQUIRED_GLOSSARY_TERMS_INSTRUCTION = """
+Required glossary terms use this format:
+<term id="0001">TERM</term>
+
+TERM is the approved glossary translation.
+The approved glossary term must be used exactly as written.
+Do not replace it with a synonym.
+Do not change its spelling or capitalization.
+Do not remove it.
+You may reposition the entire required glossary term when natural target-language syntax requires it.
+Preserving the term does not require preserving its source-language position or surrounding source-language structure.
+Integrate the approved term naturally into the surrounding sentence.
+
+Legacy protected glossary tokens may also appear in this format:
+[[[GLOSSARY_TERM_0001::TERM]]]
+
+Copy legacy protected glossary tokens EXACTLY as provided.
+Do not translate, rewrite, split, remove, or change legacy protected glossary tokens.
+""".strip()
+MISSING_REQUIRED_GLOSSARY_TERMS_INSTRUCTION = """
+
+Missing Required Glossary Terms:
+The previous translation omitted these approved glossary terms:
+{missing_terms}
+
+Use each listed approved glossary term exactly as written in the revised translation.
+""".strip()
+TRANSLATION_MEMORY_REFERENCE_INSTRUCTION = """
+Translation Memory references are historical approved translations for similar source text.
+Use them only as reference for terminology, phrasing, and style.
+They cannot override the current source text.
+They cannot override any Required Glossary Term.
+Do not copy a Translation Memory reference mechanically when the current source differs.
+Translate only the current source text.
+""".strip()
 TERMINAL_BATCH_STATUSES = {"completed", "failed", "canceled", "cancelled"}
 
 
@@ -46,14 +94,337 @@ def _batch_key_map_path(job_dir: Path) -> Path:
     return job_dir / "batch_key_map.json"
 
 
-def _write_batch_key_map(job_dir: Path, key_map: dict[str, dict[str, str]]) -> None:
+def _write_batch_key_map(job_dir: Path, key_map: dict[str, dict[str, Any]]) -> None:
     _batch_key_map_path(job_dir).write_text(
         json.dumps(key_map, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
 
-def _load_batch_key_map(job_dir: Path) -> dict[str, dict[str, str]]:
+def _write_required_glossary_hits_from_key_map(
+    job_dir: Path,
+    key_map: dict[str, dict[str, Any]],
+) -> Path:
+    hits_by_location = [
+        (custom_id, _required_glossary_terms_from_key_meta(key_meta))
+        for custom_id, key_meta in key_map.items()
+        if isinstance(key_meta, dict)
+    ]
+    return glossary.write_required_glossary_hits_artifact(job_dir, hits_by_location)
+
+
+def _serialize_glossary_terms(
+    terms: tuple[glossary.RequiredGlossaryTerm, ...],
+) -> list[dict[str, object]]:
+    serialized: list[dict[str, object]] = []
+    for term in terms:
+        item: dict[str, object] = {"id": term.id, "source": term.source, "target": term.target}
+        if term.approved_variants:
+            item["approved_variants"] = list(term.approved_variants)
+        serialized.append(item)
+    return serialized
+
+
+def _serialize_required_glossary_terms(
+    application: glossary.GlossaryApplication,
+) -> list[dict[str, str]]:
+    return _serialize_glossary_terms(tuple(application.required_terms))
+
+
+def _serialize_glossary_application_metadata(
+    application: glossary.GlossaryApplication,
+) -> dict[str, list[dict[str, str]]]:
+    metadata: dict[str, list[dict[str, str]]] = {}
+    required_terms = _serialize_glossary_terms(tuple(application.required_terms))
+    lexical_terms = _serialize_glossary_terms(tuple(application.lexical_terms))
+    reference_terms = _serialize_glossary_terms(tuple(application.reference_terms))
+    if required_terms:
+        metadata["required_glossary_terms"] = required_terms
+    if lexical_terms:
+        metadata["lexical_glossary_terms"] = lexical_terms
+    if reference_terms:
+        metadata["reference_glossary_terms"] = reference_terms
+    return metadata
+
+
+def _deserialize_required_glossary_terms(value: Any) -> tuple[glossary.RequiredGlossaryTerm, ...]:
+    if not isinstance(value, list):
+        return tuple()
+    terms: list[glossary.RequiredGlossaryTerm] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        term_id = str(item.get("id") or "").strip()
+        source = str(item.get("source") or "").strip()
+        target = str(item.get("target") or "").strip()
+        raw_variants = item.get("approved_variants") or ()
+        variants = tuple(str(value).strip() for value in raw_variants if str(value).strip()) if isinstance(raw_variants, list) else ()
+        if term_id and target:
+            terms.append(glossary.RequiredGlossaryTerm(id=term_id, source=source, target=target, approved_variants=variants, variants_authoritative="approved_variants" in item))
+    return tuple(terms)
+
+
+def _required_glossary_terms_from_key_meta(
+    key_meta: dict[str, Any] | None,
+) -> tuple[glossary.RequiredGlossaryTerm, ...]:
+    if not key_meta:
+        return tuple()
+    return _deserialize_required_glossary_terms(key_meta.get("required_glossary_terms"))
+
+
+def _glossary_application_from_key_meta(
+    key_meta: dict[str, Any] | None,
+    *,
+    text: str = "",
+) -> glossary.GlossaryApplication:
+    key_meta = key_meta or {}
+    return glossary.GlossaryApplication(
+        text=text,
+        required_terms=_deserialize_required_glossary_terms(
+            key_meta.get("required_glossary_terms")
+        ),
+        lexical_terms=_deserialize_required_glossary_terms(
+            key_meta.get("lexical_glossary_terms")
+        ),
+        reference_terms=_deserialize_required_glossary_terms(
+            key_meta.get("reference_glossary_terms")
+        ),
+    )
+
+
+def _optional_reference_terms_prompt_from_application(
+    application: glossary.GlossaryApplication,
+) -> str:
+    if not application.reference_terms:
+        return ""
+    lines = "\n".join(
+        f"* {term.source} -> {term.target}" for term in application.reference_terms
+    )
+    return (
+        "# Optional Reference Terminology\n\n"
+        "The following glossary entries are optional reference terminology. "
+        "Use them only when they naturally fit the current source text. "
+        "They are not required terms and must not override source meaning.\n\n"
+        f"{lines}"
+    )
+
+
+def _serialize_glossary_validation_outcome(
+    outcome: glossary.GlossaryValidationOutcome,
+) -> dict[str, Any]:
+    return {
+        "strict_missing": list(outcome.strict_missing),
+        "soft_matches": [
+            {
+                "source_term": item.source,
+                "approved_term": item.target,
+                "matched_text": item.matched_text,
+                "match_type": item.match_type,
+            }
+            for item in outcome.soft_matches
+        ],
+        "soft_misses": [
+            {
+                "source_term": item.source,
+                "approved_term": item.target,
+            }
+            for item in outcome.soft_misses
+        ],
+        "reference_only_hits": [
+            {
+                "source_term": item.source,
+                "approved_term": item.target,
+            }
+            for item in outcome.reference_only_hits
+        ],
+    }
+
+
+def _write_glossary_validation_artifact(
+    job_dir: Path,
+    translations: dict[str, str],
+    key_map: dict[str, dict[str, Any]],
+    *,
+    filename: str = "glossary_validation.json",
+) -> Path | None:
+    rows: list[dict[str, Any]] = []
+    for custom_id, translated_text in sorted(translations.items()):
+        key_meta = key_map.get(custom_id) or {}
+        application = _glossary_application_from_key_meta(
+            key_meta,
+            text=str(key_meta.get("source_text") or ""),
+        )
+        if not (
+            application.required_terms
+            or application.lexical_terms
+            or application.reference_terms
+        ):
+            continue
+        rows.append(
+            {
+                "id": custom_id,
+                "source_text": str(key_meta.get("source_text") or ""),
+                "glossary_validation": _serialize_glossary_validation_outcome(
+                    glossary.evaluate_glossary_validation(translated_text, application)
+                ),
+            }
+        )
+    if not rows:
+        return None
+    path = Path(job_dir) / filename
+    path.write_text(
+        json.dumps({"items": rows}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _build_missing_required_terms_prompt(missing_terms: list[str]) -> str:
+    if not missing_terms:
+        return ""
+    lines = "\n".join(f"* {term}" for term in missing_terms)
+    return MISSING_REQUIRED_GLOSSARY_TERMS_INSTRUCTION.format(missing_terms=lines)
+
+
+def _serialize_translation_memory_references(
+    references: list[translation_memory.TranslationMemoryMatch],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "entry_id": reference.entry_id,
+            "match_type": reference.match_type,
+            "score": reference.score,
+            "source_text": reference.source_text,
+            "target_text": reference.target_text,
+            "document_mode": reference.document_mode,
+        }
+        for reference in references
+    ]
+
+
+def _append_translation_memory_instruction(system_prompt: str) -> str:
+    cleaned = str(system_prompt or "").strip()
+    if TRANSLATION_MEMORY_REFERENCE_INSTRUCTION in cleaned:
+        return cleaned
+    return "\n\n".join(
+        part for part in (cleaned, TRANSLATION_MEMORY_REFERENCE_INSTRUCTION) if part
+    ).strip()
+
+
+def _build_translation_memory_reference_payload(
+    current_source: str,
+    references: list[translation_memory.TranslationMemoryMatch],
+) -> str:
+    if not references:
+        return current_source
+    lines = [
+        "Current source text:",
+        "<source>",
+        current_source,
+        "</source>",
+        "",
+        "Translation Memory references:",
+    ]
+    for index, reference in enumerate(references, start=1):
+        lines.extend(
+            [
+                f"Reference {index} (score={reference.score:.2f}, match={reference.match_type}):",
+                f"Source: {reference.source_text}",
+                f"Translation: {reference.target_text}",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "Translate only the current source text. Use Translation Memory references "
+            "only when they fit the current source.",
+        ]
+    )
+    return "\n".join(lines).strip()
+
+
+def _sql_translation_memory_enabled() -> bool:
+    return bool(state.PDF_OVERLAY_ENABLE_TRANSLATION_MEMORY) and bool(
+        state.TRANSLATION_MEMORY_ENABLED
+    )
+
+
+def _translation_memory_source_lang_candidates(
+    source_lang: str,
+    target_lang: str,
+) -> list[str]:
+    normalized = translation_memory.normalize_source_lang(source_lang)
+    candidates = translation_memory.source_lang_lookup_candidates_for_tm(normalized)
+    if normalized == "auto":
+        inferred = translation_memory.normalize_source_lang(
+            _infer_source_lang_for_target(target_lang)
+        )
+        if inferred and inferred != "auto":
+            candidates.extend(
+                translation_memory.source_lang_lookup_candidates_for_tm(inferred)
+            )
+    unique: list[str] = []
+    for candidate in candidates:
+        if candidate and candidate not in unique:
+            unique.append(candidate)
+    return unique
+
+
+def _retrieve_sql_translation_memory(
+    *,
+    source_text: str,
+    source_lang: str,
+    target_lang: str,
+    document_mode: str,
+    canonical_source_text: str | None = None,
+    normalized_source: str | None = None,
+    canonical_source_normalized: str | None = None,
+) -> translation_memory.TranslationMemoryRetrievalResult | None:
+    if not _sql_translation_memory_enabled():
+        return None
+    empty_result: translation_memory.TranslationMemoryRetrievalResult | None = None
+    source_texts = [(source_text, normalized_source)]
+    if (
+        canonical_source_normalized
+        and normalized_source
+        and canonical_source_normalized != normalized_source
+    ):
+        source_texts.append((canonical_source_text or source_text, canonical_source_normalized))
+
+    for candidate_text, _ in source_texts:
+        for candidate_lang in _translation_memory_source_lang_candidates(
+            source_lang,
+            target_lang,
+        ):
+            result = translation_memory.retrieve_sql(
+                candidate_text,
+                source_lang=candidate_lang,
+                target_lang=target_lang,
+                document_mode=document_mode,
+            )
+            if empty_result is None:
+                empty_result = result
+            if result.exact_match or result.fuzzy_references or result.semantic_references:
+                return result
+    return empty_result
+
+
+def _restore_and_validate_required_glossary_terms(
+    text: str,
+    required_terms: glossary.RequiredTermContext,
+    *,
+    context_label: str,
+) -> str:
+    restored = glossary.restore_protected_glossary_terms(text, required_terms)
+    missing = glossary.find_missing_required_glossary_terms(restored, required_terms)
+    if missing:
+        raise RuntimeError(
+            f"Translation output for {context_label} is missing required glossary terms: {missing}"
+        )
+    return restored
+
+
+def _load_batch_key_map(job_dir: Path) -> dict[str, dict[str, Any]]:
     path = _batch_key_map_path(job_dir)
     if not path.exists():
         return {}
@@ -63,14 +434,20 @@ def _load_batch_key_map(job_dir: Path) -> dict[str, dict[str, str]]:
         return {}
     if not isinstance(data, dict):
         return {}
-    result: dict[str, dict[str, str]] = {}
+    result: dict[str, dict[str, Any]] = {}
     for custom_id, item in data.items():
         if not isinstance(custom_id, str) or not isinstance(item, dict):
             continue
-        result[custom_id] = {
+        meta: dict[str, Any] = {
             "source_text": str(item.get("source_text") or ""),
             "source_normalized": str(item.get("source_normalized") or ""),
         }
+        required_terms = _deserialize_required_glossary_terms(item.get("required_glossary_terms"))
+        if required_terms:
+            meta["required_glossary_terms"] = _serialize_required_glossary_terms(
+                glossary.GlossaryApplication(text="", required_terms=required_terms)
+            )
+        result[custom_id] = meta
     return result
 
 
@@ -290,11 +667,31 @@ def bbox_list_overlaps_tables(
     return False
 
 
+def bbox_overlaps_any(
+    bbox: list[float] | None,
+    candidates: list[list[float]],
+    *,
+    min_overlap_ratio: float = 0.15,
+) -> bool:
+    """Return whether a candidate box overlaps any higher-priority box."""
+    return any(
+        bbox_list_overlaps_tables(
+            bbox,
+            [candidate],
+            min_overlap_ratio=min_overlap_ratio,
+        )
+        for candidate in candidates
+    )
+
+
 def is_chart_block(block: dict[str, Any] | None) -> bool:
     return str((block or {}).get("label") or "").strip().lower() == "chart"
 
 def is_image_block(block: dict[str, Any] | None) -> bool:
     return str((block or {}).get("label") or "").strip().lower() == "image"
+
+def is_table_block(block: dict[str, Any] | None) -> bool:
+    return str((block or {}).get("label") or "").strip().lower() == "table"
 
 def _bbox_contains(
     outer: list[float] | None,
@@ -367,6 +764,8 @@ def should_translate_structured_block(
         return False
     if is_image_block(block):
         return False
+    if is_table_block(block):
+        return False
     mode = resolve_document_mode(document_mode)
     text = normalize_for_translation(str(block.get("text") or ""))
     target_lang = str((block or {}).get("_target_lang") or "en")
@@ -410,21 +809,25 @@ def get_azure_client():
 
 
 def _build_inline_glossary_instructions(
-    glossary_entries: list[tuple[str, str]] | None,
+    glossary_entries: Iterable[object] | None,
     *,
     source_lang: str = "auto",
     target_lang: str = "en",
 ) -> str:
-    pairs = glossary.glossary_pairs_for_translation(
-        glossary_entries,
-        source_lang=source_lang,
-        target_lang=target_lang,
-    )
-    if not pairs:
+    typed_entries = [
+        entry
+        for entry in glossary.typed_glossary_entries_for_translation(
+            glossary_entries or [],
+            source_lang=source_lang,
+            target_lang=target_lang,
+        )
+        if entry.validation_type != glossary.VALIDATION_TYPE_REFERENCE_ONLY
+    ]
+    if not typed_entries:
         return ""
     lines = ["Use the following terminology when applicable:"]
-    for src, dst in pairs[:50]:
-        lines.append(f"- {src} -> {dst}")
+    for entry in typed_entries[:50]:
+        lines.append(f"- {entry.source} -> {entry.target}")
     return "\n".join(lines)
 
 
@@ -435,7 +838,7 @@ def translate_texts_for_region(
     source_lang: str = "auto",
     model_name: str,
     system_prompt: str | None = None,
-    glossary_entries: list[tuple[str, str]] | None = None,
+    glossary_entries: Iterable[object] | None = None,
 ) -> list[str]:
     if not texts:
         return []
@@ -445,13 +848,21 @@ def translate_texts_for_region(
         source_lang=source_lang,
         target_lang=target_lang,
     )
-    protected_term_prompt = ""
-    if glossary_entries:
-        protected_term_prompt = (
-            "If the input contains tokens in the form "
-            "[[[GLOSSARY_TERM_0001::TERM]]], copy those tokens EXACTLY unchanged "
-            "into the output and keep TERM verbatim."
-        )
+    typed_entries = glossary.typed_glossary_entries_for_translation(
+        glossary_entries or [],
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
+    has_required_terms = any(
+        entry.validation_type != glossary.VALIDATION_TYPE_REFERENCE_ONLY
+        for entry in typed_entries
+    )
+    protected_term_prompt = REQUIRED_GLOSSARY_TERMS_INSTRUCTION if has_required_terms else ""
+    optional_reference_prompt = glossary.optional_reference_terms_prompt(
+        glossary_entries or [],
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
 
     client = get_azure_client()
     final_prompt = "\n\n".join(
@@ -460,6 +871,7 @@ def translate_texts_for_region(
             resolve_batch_prompt(target_lang, system_prompt),
             glossary_prompt,
             protected_term_prompt,
+            optional_reference_prompt,
             "Return only the translated text for the current input.",
         )
         if part
@@ -480,21 +892,58 @@ def translate_texts_for_region(
         if not should_translate:
             outputs.append(source_text)
             continue
-        protected_source = glossary.apply_glossary_with_protection(
+        glossary_application = glossary.apply_required_glossary_terms(
             source_text,
             glossary_entries,
             source_lang=source_lang,
             target_lang=target_lang,
         )
-        response = client.responses.create(
-            model=model_name,
-            instructions=final_prompt,
-            input=protected_source,
-        )
-        translated = glossary.restore_protected_glossary_terms(
-            str(response.output_text or "").strip()
-        )
-        outputs.append(normalize_text(translated) or source_text)
+        protected_source = glossary_application.text
+        attempt_prompt = final_prompt
+        last_missing_required_terms: list[str] = []
+        for attempt in range(3):
+            if last_missing_required_terms:
+                attempt_prompt = "\n\n".join(
+                    [final_prompt, _build_missing_required_terms_prompt(last_missing_required_terms)]
+                ).strip()
+            try:
+                response = client.responses.create(
+                    model=model_name,
+                    instructions=attempt_prompt,
+                    input=protected_source,
+                )
+                response_text = response.output_text
+            except Exception as exc:
+                # Some Azure deployments expose chat/completions only and
+                # reject the Responses operation with a 400 user_error.
+                if "current operation is not allowed in this deployment" not in str(exc).lower():
+                    raise
+                response = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": attempt_prompt},
+                        {"role": "user", "content": protected_source},
+                    ],
+                )
+                response_text = response.choices[0].message.content
+            translated = glossary.restore_protected_glossary_terms(
+                str(response_text or "").strip(),
+                glossary_application,
+            )
+            normalized_translated = normalize_text(translated)
+            validation = glossary.evaluate_glossary_validation(
+                normalized_translated,
+                glossary_application,
+            )
+            missing_required_terms = list(validation.strict_missing)
+            if not missing_required_terms:
+                outputs.append(normalized_translated or source_text)
+                break
+            last_missing_required_terms = missing_required_terms
+            if attempt == 2:
+                raise RuntimeError(
+                    f"PDF region translation is missing required glossary terms: {missing_required_terms}"
+                )
     return outputs
 
 
@@ -571,15 +1020,16 @@ def build_batch_items(
     ocr_pages: list[dict[str, Any]],
     model_name: str,
     system_prompt: str,
-    glossary_entries: list[tuple[str, str]] | None = None,
+    glossary_entries: Iterable[object] | None = None,
     pp_pages: dict[int, dict[str, Any]] | None = None,
     target_lang: str = "en",
     source_lang: str = "auto",
     document_mode: str = "form",
-) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, dict[str, str]], dict[str, str]]:
+    tm_artifact_collector: translation_memory.TranslationMemoryArtifactCollector | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, dict[str, Any]], dict[str, str]]:
     items: list[dict[str, Any]] = []
     alias_map: dict[str, str] = {}
-    key_map: dict[str, dict[str, str]] = {}
+    key_map: dict[str, dict[str, Any]] = {}
     prefilled: dict[str, str] = {}
     seen: dict[str, str] = {}
     pp_pages = pp_pages or {}
@@ -603,7 +1053,7 @@ def build_batch_items(
             return
         should_translate = should_translate_text(
             normalized_source,
-            source_lang=source_lang if use_explicit_source_lang else "auto",
+            source_lang=source_lang,
             target_lang=target_lang,
         )
         if not should_translate:
@@ -611,6 +1061,43 @@ def build_batch_items(
         matched_term = document_terms.lookup_document_term(source_text, document_term_map)
         canonical_source_text = str((matched_term or {}).get("best_source_text") or source_text)
         canonical_source_normalized = str((matched_term or {}).get("canonical_key") or normalized_source)
+        tm_references: list[translation_memory.TranslationMemoryMatch] = []
+        sql_tm_result = _retrieve_sql_translation_memory(
+            source_text=source_text,
+            source_lang=source_lang if use_explicit_source_lang else "auto",
+            target_lang=target_lang,
+            document_mode=document_mode,
+            canonical_source_text=canonical_source_text,
+            normalized_source=normalized_source,
+            canonical_source_normalized=canonical_source_normalized,
+        )
+        if sql_tm_result and sql_tm_result.exact_match:
+            exact_match = sql_tm_result.exact_match
+            translated_text = str(exact_match.target_text or "").strip()
+            if translated_text:
+                prefilled[custom_id] = translated_text
+                translation_memory.add_artifact_match(
+                    tm_artifact_collector,
+                    segment_id=custom_id,
+                    source_text=canonical_source_text,
+                    source_normalized=canonical_source_normalized,
+                    match=exact_match,
+                )
+                return
+        if sql_tm_result:
+            tm_references = [
+                *sql_tm_result.fuzzy_references,
+                *sql_tm_result.semantic_references,
+            ]
+            if tm_references:
+                translation_memory.add_artifact_references(
+                    tm_artifact_collector,
+                    segment_id=custom_id,
+                    source_text=canonical_source_text,
+                    source_normalized=canonical_source_normalized,
+                    references=tm_references,
+                )
+
         if translation_memory_enabled:
             tm_key, tm_entry = _get_tm_entry_with_fallback(
                 translation_memory_data,
@@ -643,12 +1130,13 @@ def build_batch_items(
                         )
                     tm_dirty = True
                     return
-        clean = glossary.apply_glossary_with_protection(
+        glossary_application = glossary.apply_required_glossary_terms(
             normalize_source_for_prompt(canonical_source_text),
             glossary_entries,
             source_lang=source_lang,
             target_lang=target_lang,
         )
+        clean = glossary_application.text
         if not clean:
             return
         dedupe_key = canonical_source_normalized
@@ -656,10 +1144,29 @@ def build_batch_items(
             alias_map[custom_id] = seen[dedupe_key]
             return
         seen[dedupe_key] = custom_id
-        key_map[custom_id] = {
+        key_meta: dict[str, Any] = {
             "source_text": canonical_source_text,
             "source_normalized": canonical_source_normalized,
         }
+        key_meta.update(_serialize_glossary_application_metadata(glossary_application))
+        if tm_references:
+            key_meta["translation_memory_references"] = (
+                _serialize_translation_memory_references(tm_references)
+            )
+        key_map[custom_id] = key_meta
+        user_content = _build_translation_memory_reference_payload(clean, tm_references)
+        item_system_prompt = (
+            _append_translation_memory_instruction(system_prompt)
+            if tm_references
+            else system_prompt
+        )
+        optional_reference_prompt = _optional_reference_terms_prompt_from_application(
+            glossary_application
+        )
+        if optional_reference_prompt:
+            item_system_prompt = "\n\n".join(
+                [str(item_system_prompt or "").strip(), optional_reference_prompt]
+            ).strip()
         items.append(
             {
                 "custom_id": custom_id,
@@ -668,8 +1175,8 @@ def build_batch_items(
                 "body": {
                     "model": model_name,
                     "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": clean},
+                        {"role": "system", "content": item_system_prompt},
+                        {"role": "user", "content": user_content},
                     ],
                 },
             }
@@ -701,6 +1208,8 @@ def build_batch_items(
         blocking_paragraph_blocks: list[dict[str, Any]] = []
         if use_structured_blocks:
             for block in paragraph_blocks:
+                if is_table_block(block):
+                    continue
                 block_with_lang = {**block, "_source_lang": source_lang, "_target_lang": target_lang}
                 if should_translate_structured_block(
                     block_with_lang,
@@ -714,6 +1223,12 @@ def build_batch_items(
         should_skip_paragraph_lines = has_paragraph_flags or (
             mode == "general_force" and bool(paragraph_blocks)
         )
+        paragraph_bboxes = [
+            block["bbox"]
+            for block in translatable_paragraph_blocks
+            if isinstance(block.get("bbox"), list) and len(block["bbox"]) == 4
+        ]
+        merged_bboxes: list[list[float]] = []
         page_candidates: list[tuple[tuple[float, float, int], str, str]] = []
 
         if use_structured_blocks:
@@ -730,10 +1245,14 @@ def build_batch_items(
             cell = {**cell, "_source_lang": source_lang, "_target_lang": target_lang}
             if not should_translate_merged_cell(cell, document_mode):
                 continue
+            cell_bbox = cell.get("cell_box")
+            if bbox_overlaps_any(cell_bbox, paragraph_bboxes):
+                continue
             custom_id = f"p{page_idx:04d}-c{cell_idx:04d}"
             page_candidates.append(
-                (_page_item_sort_key(cell.get("cell_box"), 1), custom_id, str(cell.get("merged_text", "")))
+                (_page_item_sort_key(cell_bbox, 1), custom_id, str(cell.get("merged_text", "")))
             )
+            merged_bboxes.append(cell_bbox)
 
         for idx, text in enumerate(texts):
             if merged_only:
@@ -772,6 +1291,11 @@ def build_batch_items(
                         blocking_paragraph_blocks,
                     ):
                         continue
+            if bbox_overlaps_any(line_bbox_list, paragraph_bboxes) or bbox_overlaps_any(
+                line_bbox_list,
+                merged_bboxes,
+            ):
+                continue
             custom_id = f"p{page_idx:04d}-l{idx:04d}"
             page_candidates.append((_page_item_sort_key(line_bbox_list, 2), custom_id, str(text or "")))
 
@@ -810,11 +1334,20 @@ def build_jsonl_text_from_translations(translations: dict[str, str]) -> str:
 
 
 def load_realtime_debug_translations(job_dir: Path) -> dict[str, str]:
-    root = job_dir / "realtime_debug" / "chunks"
-    if not root.exists():
-        return {}
+    # Realtime writes mirrored debug artifacts to both roots. Recovery must read
+    # both so a deployment or older task cannot lose completed chunk results.
+    roots = (
+        job_dir / "realtime_debug" / "chunks",
+        job_dir / "output" / "realtime_debug" / "chunks",
+    )
     translations: dict[str, str] = {}
-    for path in sorted(root.rglob("parsed_translations.json")):
+    paths = sorted(
+        path
+        for root in roots
+        if root.exists()
+        for path in root.rglob("parsed_translations.json")
+    )
+    for path in paths:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
@@ -835,6 +1368,7 @@ def build_translations_from_jsonl_text(
     raw_text: str,
     alias_map: dict[str, str] | None = None,
     prefilled: dict[str, str] | None = None,
+    key_map: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     translations: dict[str, str] = {}
     if prefilled:
@@ -851,7 +1385,14 @@ def build_translations_from_jsonl_text(
         custom_id = item.get("custom_id", "")
         translated = extract_batch_translation(item)
         if translated:
-            translations[custom_id] = glossary.restore_protected_glossary_terms(translated)
+            glossary_application = _glossary_application_from_key_meta(
+                (key_map or {}).get(custom_id),
+            )
+            translations[custom_id] = _restore_and_validate_required_glossary_terms(
+                translated,
+                glossary_application,
+                context_label=custom_id or "batch item",
+            )
     if alias_map:
         for alias_id, canonical_id in alias_map.items():
             if alias_id in translations:
@@ -875,6 +1416,79 @@ def apply_alias_map_to_translations(
     return resolved
 
 
+def _post_edit_batch_translations(
+    translations: dict[str, str],
+    *,
+    key_map: dict[str, dict[str, Any]],
+    target_lang: str,
+    job_dir: Path | None = None,
+) -> dict[str, str]:
+    if not translations or not translation_post_edit.is_enabled():
+        return translations
+
+    post_edit_items: list[translation_post_edit.PostEditItem] = []
+    for custom_id, draft_text in translations.items():
+        key_meta = key_map.get(custom_id) or {}
+        source_text = str(key_meta.get("source_text") or "")
+        glossary_application = _glossary_application_from_key_meta(key_meta)
+        post_edit_items.append(
+            translation_post_edit.PostEditItem(
+                id=custom_id,
+                source_text=source_text,
+                draft_text=draft_text,
+                required_terms=glossary_application.required_terms,
+                lexical_terms=glossary_application.lexical_terms,
+                reference_terms=glossary_application.reference_terms,
+                protected_texts=translation_post_edit.collect_exact_protected_texts(
+                    source_text,
+                    draft_text,
+                ),
+            )
+        )
+    if not post_edit_items:
+        return translations
+
+    try:
+        post_edit_result = translation_post_edit.post_edit_texts_batch_sync(
+            post_edit_items,
+            target_lang=target_lang,
+        )
+    except Exception as exc:
+        diagnostics.log_exception(logger, logging.WARNING, "pdf_batch_stage_2_failed", exc, component="pdf.batch", stage="stage_2")
+        if job_dir is not None:
+            translation_post_edit.write_post_edit_artifact(
+                job_dir,
+                post_edit_items,
+                translation_post_edit.build_fallback_result(
+                    post_edit_items,
+                    reason=f"post_edit_error:{exc.__class__.__name__}",
+                ),
+                filename="pdf_batch_stage_2_post_edit.json",
+            )
+        return translations
+
+    if job_dir is not None:
+        translation_post_edit.write_post_edit_artifact(
+            job_dir,
+            post_edit_items,
+            post_edit_result,
+            filename="pdf_batch_stage_2_post_edit.json",
+        )
+
+    revised = dict(translations)
+    for result_item in post_edit_result.items:
+        if result_item.id not in revised:
+            continue
+        if result_item.used_fallback and result_item.fallback_reason:
+            logger.info(
+                "PDF batch Stage 2 post-edit fallback custom_id=%s reason=%s",
+                result_item.id,
+                result_item.fallback_reason,
+            )
+        revised[result_item.id] = result_item.text
+    return revised
+
+
 def build_edits_payload_from_translations(
     ocr_pages: list[dict[str, Any]],
     translations: dict[str, str],
@@ -882,6 +1496,7 @@ def build_edits_payload_from_translations(
     target_lang: str = "en",
     source_lang: str = "auto",
     document_mode: str = "form",
+    prefilled_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     pages_payload: list[dict[str, Any]] = []
     pp_pages = pp_pages or {}
@@ -889,8 +1504,9 @@ def build_edits_payload_from_translations(
     translate_merged_cells = use_merged_cells_for_mode(document_mode)
     use_structured_blocks = use_structured_blocks_for_mode(document_mode)
     document_term_map = document_terms.build_document_term_map(pp_pages)
+    prefilled_ids = prefilled_ids or set()
 
-    def build_tm_meta(source_text: str) -> dict[str, Any]:
+    def build_tm_meta(source_text: str, custom_id: str) -> dict[str, Any]:
         matched_term = document_terms.lookup_document_term(source_text, document_term_map)
         normalized_source = str((matched_term or {}).get("canonical_key") or normalize_for_translation(source_text))
         payload = {
@@ -900,6 +1516,8 @@ def build_edits_payload_from_translations(
         }
         if normalized_source:
             payload["tm_source_normalized"] = normalized_source
+        if custom_id in prefilled_ids:
+            payload["tm_prefilled"] = True
         return payload
     
     for page in ocr_pages:
@@ -933,7 +1551,7 @@ def build_edits_payload_from_translations(
                         "deleted": False,
                         "auto_generated": True,
                         "rotation": 0,
-                        **build_tm_meta(rec_texts[idx] if idx < len(rec_texts) else ""),
+                        **build_tm_meta(rec_texts[idx] if idx < len(rec_texts) else "", custom_id),
                     }
                 )
             pages_payload.append({"page_index_0based": page_idx, "boxes": boxes})
@@ -953,6 +1571,8 @@ def build_edits_payload_from_translations(
         blocking_paragraph_blocks: list[dict[str, Any]] = []
         if use_structured_blocks:
             for block in paragraph_blocks:
+                if is_table_block(block):
+                    continue
                 block_with_lang = {**block, "_source_lang": source_lang, "_target_lang": target_lang}
                 if should_translate_structured_block(
                     block_with_lang,
@@ -966,7 +1586,22 @@ def build_edits_payload_from_translations(
         should_skip_paragraph_lines = has_paragraph_flags or (
             mode == "general_force" and bool(paragraph_blocks)
         )
-        
+        paragraph_bboxes = [
+            block["bbox"]
+            for block in translatable_paragraph_blocks
+            if isinstance(block.get("bbox"), list) and len(block["bbox"]) == 4
+        ]
+        merged_bboxes = [
+            cell["cell_box"]
+            for cell in merged_cells
+            if should_translate_merged_cell(
+                {**cell, "_source_lang": source_lang, "_target_lang": target_lang},
+                document_mode,
+            )
+            and isinstance(cell.get("cell_box"), list)
+            and len(cell["cell_box"]) == 4
+            and not bbox_overlaps_any(cell["cell_box"], paragraph_bboxes)
+        ]
 
         for idx, poly in enumerate(rec_polys):
             custom_id = f"p{page_idx:04d}-l{idx:04d}"
@@ -999,14 +1634,20 @@ def build_edits_payload_from_translations(
                     table_bboxes,
                 ):
                     continue
+            line_bbox = [
+                float(bbox["x"]),
+                float(bbox["y"]),
+                float(bbox["x"]) + float(bbox["w"]),
+                float(bbox["y"]) + float(bbox["h"]),
+            ]
             if should_skip_paragraph_lines and should_skip_ocr_line_for_structured_blocks(
-                [
-                    float(bbox["x"]),
-                    float(bbox["y"]),
-                    float(bbox["x"]) + float(bbox["w"]),
-                    float(bbox["y"]) + float(bbox["h"]),
-                ],
+                line_bbox,
                 blocking_paragraph_blocks,
+            ):
+                continue
+            if bbox_overlaps_any(line_bbox, paragraph_bboxes) or bbox_overlaps_any(
+                line_bbox,
+                merged_bboxes,
             ):
                 continue
             boxes.append(
@@ -1017,7 +1658,7 @@ def build_edits_payload_from_translations(
                     "deleted": False,
                     "auto_generated": True,
                     "rotation": 0,
-                    **build_tm_meta(rec_texts[idx] if idx < len(rec_texts) else ""),
+                    **build_tm_meta(rec_texts[idx] if idx < len(rec_texts) else "", custom_id),
                 }
             )
 
@@ -1060,7 +1701,7 @@ def build_edits_payload_from_translations(
                         "no_clip": True,
                         "auto_generated": True,
                         "rotation": 0,
-                        **build_tm_meta(block.get("text", "")),
+                        **build_tm_meta(block.get("text", ""), custom_id),
                     }
                 )
 
@@ -1069,6 +1710,8 @@ def build_edits_payload_from_translations(
             for cell_idx, cell in enumerate(merged_cells):
                 cell = {**cell, "_source_lang": source_lang, "_target_lang": target_lang}
                 if not should_translate_merged_cell(cell, document_mode):
+                    continue
+                if bbox_overlaps_any(cell.get("cell_box"), paragraph_bboxes):
                     continue
                 custom_id = f"p{page_idx:04d}-c{cell_idx:04d}"
                 
@@ -1102,7 +1745,7 @@ def build_edits_payload_from_translations(
                         "deleted": False,
                         "auto_generated": True,
                         "rotation": 0,
-                        **build_tm_meta(cell.get("merged_text", "")),
+                        **build_tm_meta(cell.get("merged_text", ""), custom_id),
                     }
                 )
 
@@ -1120,34 +1763,17 @@ def finalize_translation_job(
     document_mode: str,
     target_lang: str,
     source_lang: str,
-    key_map: dict[str, dict[str, str]],
+    key_map: dict[str, dict[str, Any]],
     translations: dict[str, str],
     status_meta: dict[str, Any],
     backend_id: str,
+    prefilled_ids: set[str] | None = None,
 ) -> None:
     if str(backend_id).startswith("realtime"):
         raw_text = build_jsonl_text_from_translations(translations)
         if raw_text:
             (job_dir / state.BATCH_OUTPUT_NAME).write_text(raw_text, encoding="utf-8")
-    if state.PDF_OVERLAY_ENABLE_TRANSLATION_MEMORY and key_map:
-        with state.TRANSLATION_MEMORY_LOCK:
-            memory = translation_memory.load_translation_memory()
-            now_ts = time.time()
-            source_name = "realtime" if str(backend_id).startswith("realtime") else "batch"
-            for custom_id, source_meta in key_map.items():
-                translated = translations.get(custom_id)
-                if translated:
-                    translation_memory.upsert_entry(
-                        memory,
-                        source_meta.get("source_text", ""),
-                        translated,
-                        target_lang,
-                        document_mode,
-                        source_normalized=source_meta.get("source_normalized"),
-                        source=source_name,
-                        now_ts=now_ts,
-                    )
-            translation_memory.write_translation_memory(memory)
+    _write_glossary_validation_artifact(job_dir, translations, key_map)
     edits_payload = build_edits_payload_from_translations(
         ocr_pages,
         translations,
@@ -1155,6 +1781,7 @@ def finalize_translation_job(
         target_lang=target_lang,
         source_lang=source_lang,
         document_mode=document_mode,
+        prefilled_ids=prefilled_ids,
     )
     edits_path = job_dir / "edits.json"
     edits_path.write_text(
@@ -1163,7 +1790,8 @@ def finalize_translation_job(
     logger.info("Translation wrote edits.json=%s", edits_path.resolve())
     ocr.apply_edits_to_pdf(job_id, job_dir, edits_payload)
     logger.info("Translation wrote edited.pdf job_id=%s backend=%s", job_id, backend_id)
-    jobs.write_batch_status(job_dir, "completed", **status_meta, batch_id=backend_id)
+    completion_status = str(status_meta.get("completion_status") or "completed")
+    jobs.write_batch_status(job_dir, completion_status, **status_meta, batch_id=backend_id)
     now_ts = time.time()
     jobs.set_job_state(
         job_dir,
@@ -1171,8 +1799,12 @@ def finalize_translation_job(
         stage="completed",
         progress=100.0,
         completed_at=now_ts,
-        extra_meta={"translate_completed_at": now_ts},
+        extra_meta={
+            "translate_completed_at": now_ts,
+            "completion_status": completion_status,
+        },
     )
+    translation_memory.record_artifact_usage_from_files(job_dir)
 
 
 def run_batch_translate_job(
@@ -1207,15 +1839,26 @@ def run_batch_translate_job(
                 batch_id=batch_id,
             )
         except Exception as exc:
-            logger.exception("Batch translate poll failed job_id=%s error=%s", job_id, exc)
-            jobs.write_batch_status(job_dir, "failed", **status_meta, batch_id=batch_id, error=str(exc))
+            diagnostics.log_exception(logger, logging.ERROR, "batch_translate_poll_failed", exc, component="batch.translate", stage="poll", job_id=job_id)
+            jobs.write_batch_status(job_dir, "failed", **status_meta, batch_id=batch_id, error=external_failures.user_job_failure_message(job_id, exc=exc))
             now_ts = time.time()
             jobs.fail_job(
                 job_dir,
                 stage="translate",
-                error_message=str(exc),
+                error_message=external_failures.user_job_failure_message(job_id, exc=exc),
                 completed_at=now_ts,
                 extra_meta={"translate_completed_at": now_ts},
+            )
+            audit_service.record_system_error(
+                "batch.translate",
+                "Batch translate poll failed",
+                exc=exc,
+                job_id=job_id,
+                detail=external_failures.openai_system_error_detail(
+                    stage="translate",
+                    deployment=model_name,
+                    exc=exc,
+                ),
             )
             return False
 
@@ -1236,9 +1879,22 @@ def run_batch_translate_job(
     )
     jobs.write_batch_status(job_dir, "running", **status_meta)
     try:
+        selected_library_id = glossary.selected_department_glossary_library_id_from_mappings(
+            config,
+            jobs.load_job_meta(job_dir),
+            jobs.job_store.deserialize_payload(jobs.job_store.get_job(job_id)),
+        )
+        glossary_entries, glossary_context = glossary.load_execution_department_glossary(
+            selected_library_id,
+            source_lang=source_lang,
+            target_lang=target_lang,
+        )
         ocr_pages = ocr.load_ocr_pages(job_dir)
         pp_pages = ocr.load_pp_pages(job_dir)
-        glossary_entries = glossary.load_combined_glossary()
+        glossary.add_department_glossary_context_to_config(config, glossary_context)
+        jobs.write_batch_config(job_dir, config)
+        glossary.write_department_glossary_context_artifact(job_dir, glossary_context)
+        tm_artifact_collector = translation_memory.create_artifact_collector()
         batch_items, alias_map, key_map, prefilled = build_batch_items(
             ocr_pages,
             model_name=model_name,
@@ -1248,10 +1904,13 @@ def run_batch_translate_job(
             target_lang=target_lang,
             source_lang=source_lang,
             document_mode=document_mode,
+            tm_artifact_collector=tm_artifact_collector,
         )
+        translation_memory.write_tm_artifacts(job_dir, tm_artifact_collector)
         jobs.write_batch_alias_map(job_dir, alias_map)
         jobs.write_batch_prefill_map(job_dir, prefilled)
         _write_batch_key_map(job_dir, key_map)
+        _write_required_glossary_hits_from_key_map(job_dir, key_map)
         logger.info(
             "Batch translate collected pages=%s unique=%s dup_alias=%s tm_prefill=%s",
             len(ocr_pages),
@@ -1307,15 +1966,26 @@ def run_batch_translate_job(
         jobs.write_batch_status(job_dir, "running", **status_meta, batch_id=batch_id)
         return True
     except Exception as exc:
-        logger.exception("Batch translate failed job_id=%s error=%s", job_id, exc)
-        jobs.write_batch_status(job_dir, "failed", **status_meta, error=str(exc))
+        diagnostics.log_exception(logger, logging.ERROR, "batch_translate_failed", exc, component="batch.translate", stage="submit", job_id=job_id)
+        jobs.write_batch_status(job_dir, "failed", **status_meta, error=external_failures.user_job_failure_message(job_id, exc=exc))
         now_ts = time.time()
         jobs.fail_job(
             job_dir,
             stage="translate",
-            error_message=str(exc),
+            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
             completed_at=now_ts,
             extra_meta={"translate_completed_at": now_ts},
+        )
+        audit_service.record_system_error(
+            "batch.translate",
+            "Batch translate failed",
+            exc=exc,
+            job_id=job_id,
+            detail=external_failures.openai_system_error_detail(
+                stage="translate",
+                deployment=model_name,
+                exc=exc,
+            ),
         )
         return False
 
@@ -1374,12 +2044,24 @@ def _poll_batch_translate_job(
         error_message = f"Batch status = {status}"
         final_status = "cancelled" if normalized_status in {"canceled", "cancelled"} else "failed"
         if final_status == "failed":
+            exc = RuntimeError(error_message)
             jobs.fail_job(
                 job_dir,
                 stage="translate",
-                error_message=error_message,
+                error_message=external_failures.user_job_failure_message(job_id, exc=exc),
                 completed_at=now_ts,
                 extra_meta={"translate_completed_at": now_ts},
+            )
+            audit_service.record_system_error(
+                "batch.translate",
+                "Batch translate batch failed",
+                exc=exc,
+                job_id=job_id,
+                detail=external_failures.openai_system_error_detail(
+                    stage="translate",
+                    deployment=str(status_meta.get("model") or ""),
+                    failure_kind="provider_unavailable",
+                ),
             )
         else:
             jobs.set_job_state(
@@ -1434,16 +2116,28 @@ def _finalize_batch_translate_job(
     document_mode: str,
     target_lang: str,
     source_lang: str,
-    key_map: dict[str, dict[str, str]],
+    key_map: dict[str, dict[str, Any]],
     alias_map: dict[str, str],
     prefilled: dict[str, str],
     raw_text: str,
     status_meta: dict[str, Any],
     batch_id: str,
 ) -> None:
-    translations = build_translations_from_jsonl_text(
-        raw_text, alias_map=alias_map, prefilled=prefilled
+    stage_1_translations = build_translations_from_jsonl_text(
+        raw_text, key_map=key_map
     )
+    stage_1_translations = _post_edit_batch_translations(
+        stage_1_translations,
+        key_map=key_map,
+        target_lang=target_lang,
+        job_dir=job_dir,
+    )
+    translations = {
+        key: glossary.restore_protected_glossary_terms(value)
+        for key, value in prefilled.items()
+    }
+    translations.update(stage_1_translations)
+    translations = apply_alias_map_to_translations(translations, alias_map)
     finalize_translation_job(
         job_id=job_id,
         job_dir=job_dir,
@@ -1456,6 +2150,7 @@ def _finalize_batch_translate_job(
         translations=translations,
         status_meta=status_meta,
         backend_id=batch_id,
+        prefilled_ids=set(prefilled),
     )
 
 

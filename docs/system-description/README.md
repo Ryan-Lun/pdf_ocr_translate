@@ -22,6 +22,13 @@
 | `16-API與路由清單.md` | 附錄 A. API 與路由清單 |
 | `17-資料表欄位字典.md` | 附錄 B. 資料表欄位字典 |
 | `18-驗收項目對照表.md` | 附錄 C. 驗收項目對照表 |
+| `19-Glossary自然語法人工驗收指引.md` | 附錄 D. Glossary 自然語法人工驗收指引 |
+| `20-Stage2兩階段翻譯設定與驗收指引.md` | 附錄 E. Stage 2 兩階段翻譯設定與驗收指引 |
+| `21-版本號與Changelog管理.md` | 附錄 F. 版本號與 Changelog 管理 |
+| `22-DepartmentGlossarySQLTransition.md` | 附錄 G. Department Glossary SQL Transition 操作指引 |
+| `23-DepartmentGlossaryRegressionAcceptance.md` | 附錄 H. Department Glossary 整體回歸測試與人工驗收案例 |
+| `24-WordLocalBatchRunner操作與驗收指引.md` | 附錄 I. Word Local Batch Runner 操作與驗收指引 |
+| `25-TypedGlossaryValidation操作與Release指引.md` | 附錄 J. Typed Glossary Validation 操作與 Release 指引 |
 
 ## 待補充項目
 

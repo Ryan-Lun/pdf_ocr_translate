@@ -8,8 +8,53 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import fitz
+import pytest
 
-from app.services import auth_store, authz_service, doc_workspace, document_templates, job_store, jobs, pipeline, state, translation_memory
+from app.services import (
+    auth_store,
+    authz_service,
+    batch,
+    doc_workspace,
+    document_templates,
+    glossary,
+    job_store,
+    jobs,
+    pipeline,
+    state,
+    translation_memory,
+    word_translate,
+)
+
+
+def _clear_department_glossary() -> None:
+    with job_store.session_scope() as session:
+        session.query(job_store.DepartmentGlossaryEntryRecord).delete()
+        session.query(job_store.DepartmentGlossaryLibraryRecord).delete()
+
+
+def _create_department_glossary_library(
+    *,
+    code: str = "reg-doc",
+    name: str = "法規文管部",
+    department_code: str = "DOC",
+    is_active: bool = True,
+    entries: list[tuple[str, str]] | None = None,
+) -> glossary.DepartmentGlossaryLibrary:
+    library = glossary.get_or_create_department_glossary_library(
+        code=code,
+        name=name,
+        department_code=department_code,
+        is_active=is_active,
+    )
+    for source_term, target_term in entries or []:
+        glossary.upsert_department_glossary_entry(
+            library_id=library.library_id,
+            source_lang="zh",
+            target_lang="en",
+            source_term=source_term,
+            target_term=target_term,
+        )
+    return library
 
 
 def test_index_ok(client):
@@ -22,6 +67,217 @@ def test_overlay_templates_page_ok(client):
     resp = client.get("/workspace/pdf-overlay/templates")
     assert resp.status_code == 200
     assert "text/html" in resp.content_type
+
+
+def test_upload_workspaces_show_blank_active_department_glossary_selector(client):
+    _clear_department_glossary()
+    active = _create_department_glossary_library(
+        code="qa",
+        name="品保部",
+        department_code="QA",
+    )
+    inactive = _create_department_glossary_library(
+        code="inactive",
+        name="停用部門",
+        department_code="OFF",
+        is_active=False,
+    )
+
+    for path in ("/workspace/pdf-overlay", "/workspace/pdf-doc", "/workspace/word"):
+        resp = client.get(path)
+        html = resp.get_data(as_text=True)
+        assert resp.status_code == 200
+        assert 'name="department_glossary_library_id"' in html
+        assert '<option value="" selected>請選擇部門詞彙庫</option>' in html
+        assert f'<option value="{active.library_id}">品保部 (QA)</option>' in html
+        assert f'<option value="{inactive.library_id}">停用部門 (OFF)</option>' not in html
+
+
+def test_word_workspace_defaults_to_cloud_provider_and_hides_disabled_local(app, client):
+    app.config["LOCAL_WORD_PROVIDER_ENABLED"] = False
+
+    resp = client.get("/workspace/word")
+    html = resp.get_data(as_text=True)
+
+    assert resp.status_code == 200
+    assert 'name="translation_provider"' in html
+    assert '<option value="cloud" selected>雲端模型</option>' in html
+    assert "地端模型（品質文件專用）" not in html
+
+
+def test_word_workspace_shows_local_provider_only_when_enabled(app, client):
+    app.config["LOCAL_WORD_PROVIDER_ENABLED"] = True
+
+    resp = client.get("/workspace/word")
+    html = resp.get_data(as_text=True)
+
+    assert resp.status_code == 200
+    assert '<option value="local">地端模型（品質文件專用）</option>' in html
+
+
+    assert 'id="wordTranslationProvider"' in html
+    assert 'id="wordLayoutMode"' in html
+    assert 'id="wordTranslateTables"' in html
+    assert "syncLocalProviderControls" in html
+    assert "job.recent_warnings" in html
+
+def test_upload_workspaces_reject_missing_department_glossary_selection(client, tmp_path, monkeypatch):
+    _clear_department_glossary()
+    _create_department_glossary_library()
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._enforce_submit_quota", lambda creator_name: None)
+
+    cases = [
+        ("/upload", "pdf", "sample.pdf", b"%PDF-1.4"),
+        ("/upload-doc-workspace", "pdf", "source.pdf", b"%PDF-1.4"),
+        ("/upload-word-workspace", "docx", "source.docx", b"docx"),
+    ]
+    for url, field_name, filename, content in cases:
+        resp = client.post(
+            url,
+            data={field_name: (io.BytesIO(content), filename)},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert "請選擇部門詞彙庫" in resp.get_data(as_text=True)
+
+
+def test_upload_workspaces_pass_selected_department_glossary_metadata(client, tmp_path, monkeypatch):
+    _clear_department_glossary()
+    library = _create_department_glossary_library(
+        code="qa",
+        name="品保部",
+        department_code="QA",
+        entries=[("外觀", "Appearance")],
+    )
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._enforce_submit_quota", lambda creator_name: None)
+    captured: dict[str, dict[str, object]] = {}
+
+    def fake_pdf_enqueue(*args, **kwargs):
+        captured["pdf"] = kwargs.get("department_glossary_context")
+        return "a" * 32
+
+    def fake_doc_enqueue(*args, **kwargs):
+        captured["doc"] = kwargs.get("department_glossary_context")
+        return "b" * 32
+
+    def fake_word_enqueue(*args, **kwargs):
+        captured["word"] = kwargs.get("department_glossary_context")
+        return "c" * 32
+
+    monkeypatch.setattr("app.blueprints.main.routes.pipeline.enqueue_job_from_upload", fake_pdf_enqueue)
+    monkeypatch.setattr("app.blueprints.main.routes.doc_workspace.enqueue_doc_job_from_upload", fake_doc_enqueue)
+    monkeypatch.setattr("app.blueprints.main.routes.word_translate.enqueue_word_job_from_upload", fake_word_enqueue)
+
+    form_value = str(library.library_id)
+    for key, url, field_name, filename, content in [
+        ("pdf", "/upload", "pdf", "sample.pdf", b"%PDF-1.4"),
+        ("doc", "/upload-doc-workspace", "pdf", "source.pdf", b"%PDF-1.4"),
+        ("word", "/upload-word-workspace", "docx", "source.docx", b"docx"),
+    ]:
+        resp = client.post(
+            url,
+            data={
+                "department_glossary_library_id": form_value,
+                field_name: (io.BytesIO(content), filename),
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 302
+        assert captured[key] == {
+            "source": "sql",
+            "library_id": library.library_id,
+            "library_code": "qa",
+            "library_name": "品保部",
+            "department_code": "QA",
+            "entry_count": 1,
+        }
+
+
+def test_enqueue_user_facing_jobs_persist_department_glossary_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "PDF_OVERLAY_JOB_ROOT", tmp_path / "pdf_overlay")
+    monkeypatch.setattr(state, "DOC_WORKSPACE_JOB_ROOT", tmp_path / "pdf_rebuild")
+    monkeypatch.setattr(state, "WORD_TRANSLATE_JOB_ROOT", tmp_path / "word_overlay")
+    monkeypatch.setattr("app.services.pipeline.jobs.job_store.register_artifact", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.services.pipeline.jobs.notify_jobs_update", lambda: None)
+    monkeypatch.setattr("app.services.doc_workspace.jobs.job_store.register_artifact", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.services.doc_workspace.jobs.notify_jobs_update", lambda: None)
+    monkeypatch.setattr("app.services.word_translate.jobs.job_store.register_artifact", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.services.word_translate.jobs.notify_jobs_update", lambda: None)
+
+    selected_context = {
+        "source": "sql",
+        "library_id": 10,
+        "library_code": "qa",
+        "library_name": "品保部",
+        "department_code": "QA",
+        "entry_count": 3,
+    }
+    expected = {
+        "department_glossary_source": "sql",
+        "department_glossary_library_id": 10,
+        "department_glossary_library_code": "qa",
+        "department_glossary_library_name": "品保部",
+        "department_glossary_department_code": "QA",
+        "department_glossary_entry_count": 3,
+    }
+
+    source_pdf = tmp_path / "source.pdf"
+    source_pdf.write_bytes(b"%PDF-1.4")
+    source_docx = tmp_path / "source.docx"
+    source_docx.write_bytes(b"docx")
+
+    job_cases = [
+        (
+            pipeline.enqueue_job_from_upload(
+                source_pdf,
+                "sample",
+                200,
+                1,
+                None,
+                "auto",
+                "en",
+                "batch-model",
+                "batch",
+                "all",
+                True,
+                "form",
+                department_glossary_context=selected_context,
+            ),
+            state.JOB_ROOT,
+        ),
+        (
+            doc_workspace.enqueue_doc_job_from_upload(
+                source_pdf,
+                "sample",
+                "auto",
+                "en",
+                department_glossary_context=selected_context,
+            ),
+            jobs.job_root_for_type("doc_workspace"),
+        ),
+        (
+            word_translate.enqueue_word_job_from_upload(
+                source_docx,
+                "sample",
+                "auto",
+                "en",
+                department_glossary_context=selected_context,
+            ),
+            jobs.job_root_for_type("word_translate"),
+        ),
+    ]
+
+    for job_id, root in job_cases:
+        meta = jobs.load_job_meta(root / job_id) or {}
+        payload = job_store.deserialize_payload(job_store.get_job(job_id))
+        for key, value in expected.items():
+            assert meta[key] == value
+            assert payload[key] == value
 
 
 def test_job_roots_are_separated_by_feature(tmp_path, monkeypatch):
@@ -256,6 +512,8 @@ def test_editor_page_shows_template_entry(client, tmp_path, monkeypatch):
     body = resp.get_data(as_text=True)
     assert "templateManagerBtn" in body
     assert "templateManagerModal" in body
+    assert "sidebarConsistencySection" not in body
+    assert "mergeNoticeList" not in body
 
 
 def test_apply_document_template_to_job(client, tmp_path, monkeypatch):
@@ -338,6 +596,7 @@ def test_upload_missing_pdf(client):
 def test_upload_pdf_overlay_accepts_explicit_page_numbers(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, object]] = []
 
     def fake_enqueue(
@@ -400,6 +659,7 @@ def test_upload_pdf_overlay_accepts_explicit_page_numbers(client, tmp_path, monk
 def test_upload_pdf_overlay_uses_defaults_for_blank_page_fields(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, object]] = []
 
     def fake_enqueue(
@@ -459,6 +719,7 @@ def test_upload_pdf_overlay_rejects_non_numeric_page_selection(client, tmp_path,
 def test_upload_pdf_overlay_accepts_realtime_mode(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -527,6 +788,7 @@ def test_upload_pdf_overlay_accepts_realtime_mode(client, tmp_path, monkeypatch)
 def test_upload_pdf_overlay_accepts_general_force_translate_mode(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -585,6 +847,7 @@ def test_upload_pdf_overlay_accepts_general_force_translate_mode(client, tmp_pat
 def test_upload_pdf_overlay_only_other_mode_keeps_explicit_source_lang(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -643,6 +906,7 @@ def test_upload_pdf_overlay_only_other_mode_keeps_explicit_source_lang(client, t
 def test_upload_pdf_overlay_non_other_mode_forces_auto_source_lang(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -1193,6 +1457,33 @@ def test_api_job_data_includes_unprocessed_pdf_pages(client, tmp_path, monkeypat
         ),
         encoding="utf-8",
     )
+    (job_dir / "edits.json").write_text(
+        json.dumps(
+            {
+                "pages": [
+                    {
+                        "page_index_0based": 2,
+                        "boxes": [
+                            {
+                                "id": 300000,
+                                "bbox": {"x": 20, "y": 30, "w": 80, "h": 40},
+                                "text": "manual region translation",
+                                "font_size": 25,
+                                "color": "#0000ff",
+                                "text_align": "left",
+                                "rotation": 0,
+                                "auto_generated": True,
+                                "no_clip": True,
+                            }
+                        ],
+                    }
+                ]
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
     resp = client.get(f"/api/job/{job_id}")
 
@@ -1202,7 +1493,9 @@ def test_api_job_data_includes_unprocessed_pdf_pages(client, tmp_path, monkeypat
     assert pages[0]["rec_polys"] == []
     assert pages[0]["image_url"]
     assert pages[1]["rec_texts"] == ["translated page"]
-    assert pages[2]["rec_polys"] == []
+    assert pages[2]["rec_texts"] == ["manual region translation"]
+    assert pages[2]["edit_texts"] == ["manual region translation"]
+    assert pages[2]["box_ids"] == [300000]
     assert pages[2]["image_url"]
     assert (job_dir / "images" / "editor_page_0001.png").exists()
     assert (job_dir / "images" / "editor_page_0003.png").exists()
@@ -1799,14 +2092,46 @@ def test_update_merge_notice_status(client, tmp_path, monkeypatch):
 
     resp = client.post(
         f"/api/job/{job_id}/merge-notices/p0001-l0001__p0001-l0002",
-        json={"status": "accepted"},
+        json={
+            "status": "accepted",
+            "decision": "accept_merge",
+            "manual_translation": "人工確認後譯文",
+        },
     )
 
     assert resp.status_code == 200
     payload = resp.get_json()
     assert payload["ok"] is True
     assert payload["notice"]["status"] == "accepted"
+    assert payload["notice"]["decision"] == "accept_merge"
+    assert payload["notice"]["manual_translation"] == "人工確認後譯文"
+    assert payload["notice"]["reviewer"]["work_id"] == "anonymous"
+    assert payload["notice"]["reviewed_at"]
     assert jobs.load_merge_notices(job_dir)[0]["status"] == "accepted"
+
+    reject_resp = client.post(
+        f"/api/job/{job_id}/merge-notices/p0001-l0001__p0001-l0002",
+        json={"status": "rejected", "decision": "retranslate_segments"},
+    )
+    assert reject_resp.status_code == 200
+    rejected = reject_resp.get_json()["notice"]
+    assert rejected["status"] == "rejected"
+    assert rejected["decision"] == "retranslate_segments"
+    assert rejected["reviewer"]["work_id"] == "anonymous"
+    assert rejected["reviewed_at"]
+
+
+def test_realtime_debug_translations_loads_mirrored_output_root(tmp_path):
+    output_dir = tmp_path / "output" / "realtime_debug" / "chunks" / "chunk_0001"
+    output_dir.mkdir(parents=True)
+    (output_dir / "parsed_translations.json").write_text(
+        json.dumps({"p0000-c0001": "Recovered from mirrored output"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    assert batch.load_realtime_debug_translations(tmp_path) == {
+        "p0000-c0001": "Recovered from mirrored output"
+    }
 
 
 def test_batch_restore_uses_realtime_debug_translations_when_output_missing(client, tmp_path, monkeypatch):
@@ -1861,7 +2186,10 @@ def test_save_job_writes_form_tm_from_editor_edits(client, tmp_path, monkeypatch
     job_dir.mkdir(parents=True)
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "TRANSLATION_MEMORY_PATH", tmp_path / "translation_memory.json")
+    monkeypatch.setattr(state, "TRANSLATION_MEMORY_ENABLED", True)
     monkeypatch.setattr(state, "PDF_OVERLAY_ENABLE_TRANSLATION_MEMORY", True)
+    with job_store.session_scope() as session:
+        session.query(job_store.TranslationMemoryEntryRecord).delete()
 
     (job_dir / "batch_config.json").write_text(
         json.dumps({"document_mode": "form", "target_lang": "en"}, ensure_ascii=False, indent=2),
@@ -1905,18 +2233,135 @@ def test_save_job_writes_form_tm_from_editor_edits(client, tmp_path, monkeypatch
     assert saved["pages"][0]["boxes"][0]["text_align"] == "right"
     assert saved["pages"][0]["boxes"][0]["rotation"] == 90
 
-    memory = json.loads(state.TRANSLATION_MEMORY_PATH.read_text(encoding="utf-8"))
-    entry = memory["form|en|表格內容"]
-    assert entry["source_text"] == "表格內容"
-    assert entry["target_text"] == "Corrected translation"
-    assert entry["target_lang"] == "en"
-    assert entry["document_mode"] == "form"
-    assert entry["source"] == "editor"
+    entry = translation_memory.find_sql_entry(
+        "表格內容",
+        source_lang="auto",
+        target_lang="en",
+        document_mode="form",
+    )
+    assert entry is not None
+    assert entry.source_text == "表格內容"
+    assert entry.source_normalized == "表格內容"
+    assert entry.target_text == "Corrected translation"
+    assert entry.target_lang == "en"
+    assert entry.document_mode == "form"
+    assert entry.status == "approved"
+    assert entry.source == "editor"
+    assert entry.source_job_id == job_id
+    assert entry.source_metadata == {"box_id": 100000, "page_index_0based": 0}
+    assert not state.TRANSLATION_MEMORY_PATH.exists()
 
+
+
+def test_save_job_writes_only_changed_non_prefilled_tm_boxes(client, tmp_path, monkeypatch):
+    job_id = "b" * 32
+    job_dir = tmp_path / "jobs" / job_id
+    job_dir.mkdir(parents=True)
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "TRANSLATION_MEMORY_ENABLED", True)
+    monkeypatch.setattr(state, "PDF_OVERLAY_ENABLE_TRANSLATION_MEMORY", True)
+    with job_store.session_scope() as session:
+        session.query(job_store.TranslationMemoryEntryRecord).delete()
+
+    (job_dir / "batch_config.json").write_text(
+        json.dumps(
+            {"document_mode": "form", "source_lang": "zh-tw", "target_lang": "en"},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    existing_payload = {
+        "pages": [
+            {
+                "page_index_0based": 0,
+                "boxes": [
+                    {"id": 1, "text": "Unchanged translation", "auto_generated": True},
+                    {"id": 2, "text": "Prefilled translation", "auto_generated": True},
+                    {"id": 3, "text": "Old translation", "auto_generated": True},
+                ],
+            }
+        ]
+    }
+    (job_dir / "edits.json").write_text(
+        json.dumps(existing_payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    payload = {
+        "pages": [
+            {
+                "page_index_0based": 0,
+                "boxes": [
+                    {
+                        "id": 1,
+                        "deleted": False,
+                        "text": "Unchanged translation",
+                        "auto_generated": True,
+                        "tm_source_text": "未變更原文",
+                        "tm_source_normalized": "未變更原文",
+                        "tm_target_lang": "en",
+                        "tm_document_mode": "form",
+                    },
+                    {
+                        "id": 2,
+                        "deleted": False,
+                        "text": "Prefilled translation",
+                        "auto_generated": True,
+                        "tm_prefilled": True,
+                        "tm_source_text": "已命中原文",
+                        "tm_source_normalized": "已命中原文",
+                        "tm_target_lang": "en",
+                        "tm_document_mode": "form",
+                    },
+                    {
+                        "id": 3,
+                        "deleted": False,
+                        "text": "Corrected translation",
+                        "auto_generated": True,
+                        "tm_source_text": "已修改原文",
+                        "tm_source_normalized": "已修改原文",
+                        "tm_target_lang": "en",
+                        "tm_document_mode": "form",
+                    },
+                ],
+            }
+        ]
+    }
+
+    monkeypatch.setattr(
+        "app.blueprints.api.routes.ocr.apply_edits_to_pdf",
+        lambda current_job_id, current_job_dir, edits: Path(current_job_dir) / "edited.pdf",
+    )
+
+    resp = client.post(f"/api/job/{job_id}/save", json=payload)
+    assert resp.status_code == 200
+
+    assert translation_memory.find_sql_entry(
+        "未變更原文",
+        source_lang="zh-tw",
+        target_lang="en",
+        document_mode="form",
+    ) is None
+    assert translation_memory.find_sql_entry(
+        "已命中原文",
+        source_lang="zh-tw",
+        target_lang="en",
+        document_mode="form",
+    ) is None
+    changed_entry = translation_memory.find_sql_entry(
+        "已修改原文",
+        source_lang="zh-tw",
+        target_lang="en",
+        document_mode="form",
+    )
+    assert changed_entry is not None
+    assert changed_entry.target_text == "Corrected translation"
 
 def test_upload_word_workspace_accepts_doc(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -1936,6 +2381,8 @@ def test_upload_word_workspace_accepts_doc(client, tmp_path, monkeypatch):
                 "target_lang": target_lang,
                 "creator_name": creator_name,
                 "system_prompt": kwargs.get("system_prompt", ""),
+                "layout_mode": kwargs.get("layout_mode", ""),
+                "translate_tables": kwargs.get("translate_tables", None),
             }
         )
         return "b" * 32
@@ -1951,6 +2398,8 @@ def test_upload_word_workspace_accepts_doc(client, tmp_path, monkeypatch):
             "source_lang": "auto",
             "target_lang": "en",
             "system_prompt": "Use concise legal wording.",
+            "layout_mode": "bilingual_below",
+            "translate_tables": "false",
             "docx": (io.BytesIO(b"legacy doc"), "legacy.doc"),
         },
         content_type="multipart/form-data",
@@ -1964,11 +2413,296 @@ def test_upload_word_workspace_accepts_doc(client, tmp_path, monkeypatch):
     assert captured[0]["target_lang"] == "en"
     assert captured[0]["creator_name"] == ""
     assert captured[0]["system_prompt"] == "Use concise legal wording."
+    assert captured[0]["layout_mode"] == "bilingual_below"
+    assert captured[0]["translate_tables"] is False
+
+
+def test_upload_word_workspace_uses_one_local_provider_snapshot_for_all_files(
+    app,
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    app.config.update(
+        LOCAL_WORD_PROVIDER_ENABLED=True,
+        LOCAL_WORD_MODEL="quality-local-model",
+    )
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._resolve_department_glossary_submission",
+        lambda **kwargs: {},
+    )
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._enforce_submit_quota",
+        lambda creator_name: None,
+    )
+    captured: list[dict[str, object]] = []
+
+    def fake_enqueue(*args, **kwargs):
+        captured.append(dict(kwargs))
+        return "b" * 32
+
+    monkeypatch.setattr(
+        "app.blueprints.main.routes.word_translate.enqueue_word_job_from_upload",
+        fake_enqueue,
+    )
+
+    resp = client.post(
+        "/upload-word-workspace",
+        data={
+            "source_lang": "auto",
+            "target_lang": "en",
+            "translation_provider": "local",
+            "layout_mode": "replace_original",
+            "translate_tables": "true",
+            "docx": [
+                (io.BytesIO(b"first"), "first.docx"),
+                (io.BytesIO(b"second"), "second.docx"),
+            ],
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert resp.status_code == 302
+    assert len(captured) == 2
+    assert {
+        (row["translation_provider"], row["translation_model"])
+        for row in captured
+    } == {("local", "quality-local-model")}
+    assert {row["layout_mode"] for row in captured} == {"bilingual_below"}
+    assert {row["translate_tables"] for row in captured} == {True}
+
+
+def test_upload_word_workspace_defaults_provider_to_cloud(
+    app,
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    app.config["WORD_TRANSLATE_MODEL"] = "cloud-word-model"
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._resolve_department_glossary_submission",
+        lambda **kwargs: {},
+    )
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._enforce_submit_quota",
+        lambda creator_name: None,
+    )
+    captured: dict[str, object] = {}
+    audit_details: list[dict[str, object]] = []
+
+    def fake_enqueue(*args, **kwargs):
+        captured.update(kwargs)
+        return "b" * 32
+
+    monkeypatch.setattr(
+        "app.blueprints.main.routes.word_translate.enqueue_word_job_from_upload",
+        fake_enqueue,
+    )
+    monkeypatch.setattr(
+        "app.blueprints.main.routes.audit_service.record_audit",
+        lambda event, *, detail, **kwargs: audit_details.append(dict(detail)),
+    )
+
+    resp = client.post(
+        "/upload-word-workspace",
+        data={
+            "source_lang": "auto",
+            "target_lang": "en",
+            "endpoint": "https://attacker.example/v1",
+            "api_key": "plaintext-secret",
+            "credential": "plaintext-credential",
+            "docx": (io.BytesIO(b"docx"), "sample.docx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert resp.status_code == 302
+    assert captured["translation_provider"] == "cloud"
+    assert captured["translation_model"] == "cloud-word-model"
+    serialized = json.dumps(
+        {"enqueue": captured, "audit": audit_details},
+        ensure_ascii=False,
+    )
+    assert "attacker.example" not in serialized
+    assert "plaintext-secret" not in serialized
+    assert "plaintext-credential" not in serialized
+
+
+def test_upload_word_workspace_rejects_unavailable_provider(
+    app,
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    app.config["LOCAL_WORD_PROVIDER_ENABLED"] = False
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._resolve_department_glossary_submission",
+        lambda **kwargs: {},
+    )
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._enforce_submit_quota",
+        lambda creator_name: None,
+    )
+
+    resp = client.post(
+        "/upload-word-workspace",
+        data={
+            "source_lang": "auto",
+            "target_lang": "en",
+            "translation_provider": "local",
+            "docx": (io.BytesIO(b"docx"), "sample.docx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert resp.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("source_lang", "target_lang"),
+    [
+        ("en", "zh"),
+        ("zh", "zh-cn"),
+        ("en", "en"),
+    ],
+)
+def test_upload_word_workspace_rejects_unsupported_local_language_direction(
+    app,
+    client,
+    tmp_path,
+    monkeypatch,
+    source_lang,
+    target_lang,
+):
+    app.config.update(
+        LOCAL_WORD_PROVIDER_ENABLED=True,
+        LOCAL_WORD_MODEL="quality-local-model",
+    )
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr(
+        "app.blueprints.main.routes._enforce_submit_quota",
+        lambda creator_name: None,
+    )
+    called = False
+
+    def fake_enqueue(*args, **kwargs):
+        nonlocal called
+        called = True
+        return "b" * 32
+
+    monkeypatch.setattr(
+        "app.blueprints.main.routes.word_translate.enqueue_word_job_from_upload",
+        fake_enqueue,
+    )
+
+    resp = client.post(
+        "/upload-word-workspace",
+        data={
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "translation_provider": "local",
+            "docx": (io.BytesIO(b"docx"), "sample.docx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert resp.status_code == 400
+    assert b"only supports" in resp.data
+    assert called is False
+
+
+def test_upload_word_workspace_defaults_to_translate_tables(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
+    monkeypatch.setattr("app.blueprints.main.routes._enforce_submit_quota", lambda creator_name: None)
+    captured: list[dict[str, object]] = []
+
+    def fake_enqueue(
+        source_path,
+        display_name,
+        source_lang,
+        target_lang,
+        creator_name="",
+        retain_terms_raw=None,
+        **kwargs,
+    ):
+        captured.append({"translate_tables": kwargs.get("translate_tables", None)})
+        return "b" * 32
+
+    monkeypatch.setattr(
+        "app.blueprints.main.routes.word_translate.enqueue_word_job_from_upload",
+        fake_enqueue,
+    )
+
+    resp = client.post(
+        "/upload-word-workspace",
+        data={
+            "source_lang": "auto",
+            "target_lang": "en",
+            "docx": (io.BytesIO(b"docx"), "sample.docx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert resp.status_code == 302
+    assert captured == [{"translate_tables": True}]
+
+
+def test_upload_word_workspace_defaults_invalid_layout_mode(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
+    monkeypatch.setattr("app.blueprints.main.routes._enforce_submit_quota", lambda creator_name: None)
+    captured: list[dict[str, str]] = []
+
+    def fake_enqueue(
+        source_path,
+        display_name,
+        source_lang,
+        target_lang,
+        creator_name="",
+        retain_terms_raw=None,
+        **kwargs,
+    ):
+        captured.append({
+            "layout_mode": kwargs.get("layout_mode", ""),
+            "translate_tables": kwargs.get("translate_tables", None),
+        })
+        return "b" * 32
+
+    monkeypatch.setattr(
+        "app.blueprints.main.routes.word_translate.enqueue_word_job_from_upload",
+        fake_enqueue,
+    )
+
+    resp = client.post(
+        "/upload-word-workspace",
+        data={
+            "source_lang": "auto",
+            "target_lang": "en",
+            "layout_mode": "side_by_side",
+            "translate_tables": "unsupported",
+            "docx": (io.BytesIO(b"docx"), "sample.docx"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert resp.status_code == 302
+    assert captured == [{"layout_mode": "replace_original", "translate_tables": True}]
 
 
 def test_upload_word_workspace_preserves_chinese_display_name(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -2018,6 +2752,7 @@ def test_upload_word_workspace_preserves_chinese_display_name(client, tmp_path, 
 def test_upload_doc_workspace_passes_source_language(client, tmp_path, monkeypatch):
     monkeypatch.setattr(state, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(state, "UPLOAD_ROOT", tmp_path / "uploads")
+    monkeypatch.setattr("app.blueprints.main.routes._resolve_department_glossary_submission", lambda **kwargs: {})
     captured: list[dict[str, str]] = []
 
     def fake_enqueue(
@@ -2201,7 +2936,7 @@ def test_retranslate_region_replaces_overlapping_auto_boxes_only(client, tmp_pat
     assert boxes[2]["tm_source_text"] == "補翻來源第一行\n補翻來源第二行"
 
 
-def test_retranslate_region_uses_job_model_for_translation(client, tmp_path, monkeypatch):
+def test_retranslate_region_uses_realtime_model_for_translation(client, tmp_path, monkeypatch):
     job_id = "e" * 32
     job_dir = tmp_path / "jobs" / job_id
     job_dir.mkdir(parents=True)
@@ -2265,7 +3000,7 @@ def test_retranslate_region_uses_job_model_for_translation(client, tmp_path, mon
 
     assert resp.status_code == 200
     assert captured["texts"] == ["補翻來源"]
-    assert captured["model_name"] == "job-model"
+    assert captured["model_name"] == "realtime-model"
 
 
 def test_region_ocr_preview_returns_image_and_ocr_text(client, tmp_path, monkeypatch):

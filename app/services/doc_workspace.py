@@ -9,7 +9,7 @@ from pathlib import Path
 
 from werkzeug.utils import secure_filename
 
-from . import audit_service, docx_export, jobs, markdown_translate, pp_structure, state
+from . import audit_service, diagnostics, docx_export, external_failures, glossary, jobs, markdown_translate, pp_structure, state
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +105,10 @@ def run_doc_workspace_job(
         if source_images_dir.exists():
             shutil.copytree(source_images_dir, translated_images_dir, dirs_exist_ok=True)
 
+        selected_library_id = glossary.selected_department_glossary_library_id_from_mappings(
+            jobs.load_job_meta(job_dir),
+            jobs.job_store.deserialize_payload(jobs.job_store.get_job(job_id)),
+        )
         markdown_translate.translate_html_file(
             structure_html_path,
             translated_html_path,
@@ -113,6 +117,19 @@ def run_doc_workspace_job(
             system_prompt=system_prompt,
             debug_job_dir=job_dir,
             warning_callback=record_warning,
+            department_glossary_library_id=selected_library_id,
+        )
+        _, glossary_context = glossary.load_execution_department_glossary(
+            selected_library_id,
+            source_lang=source_lang,
+            target_lang=target_lang,
+        )
+        glossary_context_meta = glossary.add_department_glossary_context_to_config({}, glossary_context)
+        jobs.set_job_state(
+            job_dir,
+            status="running",
+            stage="translate",
+            extra_meta=glossary_context_meta,
         )
         jobs.job_store.register_artifact(job_id, "translated_html", "translated/doc.translated.html")
 
@@ -159,20 +176,23 @@ def run_doc_workspace_job(
         )
         write_doc_status(job_dir, "cancelled")
     except Exception as exc:
-        logger.exception("Document workspace failed job_id=%s error=%s", job_id, exc)
+        diagnostics.log_exception(logger, logging.ERROR, "document_workspace_failed", exc, component="doc_workspace", stage="structure", job_id=job_id)
         audit_service.record_system_error(
             "doc_workspace",
             "Document workspace failed",
             exc=exc,
             job_id=job_id,
-            detail={"job_dir": str(job_dir)},
+            detail={
+                "stage": "structure",
+                "failure_kind": external_failures.classify_failure_kind(exc),
+            },
         )
         jobs.fail_job(
             job_dir,
             stage="failed",
-            error_message=str(exc),
+            error_message=external_failures.user_job_failure_message(job_id, exc=exc),
         )
-        write_doc_status(job_dir, "failed", error=str(exc))
+        write_doc_status(job_dir, "failed", error=external_failures.user_job_failure_message(job_id, exc=exc))
 
 
 def enqueue_doc_job_from_upload(
@@ -183,41 +203,48 @@ def enqueue_doc_job_from_upload(
     creator_name: str = "",
     owner_work_id: str = "",
     system_prompt: str | None = None,
+    department_glossary_context: dict[str, object] | None = None,
 ) -> str:
     job_id = uuid.uuid4().hex
     job_dir = jobs.job_dir(job_id, job_root=jobs.job_root_for_type("doc_workspace"))
     job_dir.mkdir(parents=True, exist_ok=True)
     now_ts = time.time()
     custom_system_prompt = str(system_prompt or "").strip()
-    jobs.write_job_meta(
-        job_dir,
-        {
-            "job_name": display_name,
-            "job_type": "doc_workspace",
-            "processing_started_at": now_ts,
-            "doc_stage": "uploaded",
-            "source_lang": source_lang,
-            "target_lang": target_lang,
-            "system_prompt": custom_system_prompt,
-            "creator_name": creator_name,
-            "owner_work_id": str(owner_work_id or "").strip(),
-            "processing_started_at": now_ts,
-        },
+    owner = str(owner_work_id or "").strip()
+    department_glossary_config = glossary.add_department_glossary_context_to_config(
+        {},
+        department_glossary_context or {},
     )
-    jobs.job_store.create_job(
-        job_id=job_id,
+    meta = {
+        "job_name": display_name,
+        "job_type": "doc_workspace",
+        "processing_started_at": now_ts,
+        "doc_stage": "uploaded",
+        "source_lang": source_lang,
+        "target_lang": target_lang,
+        "system_prompt": custom_system_prompt,
+        "creator_name": creator_name,
+        "owner_work_id": owner,
+        **department_glossary_config,
+    }
+    payload = {
+        "source_lang": source_lang,
+        "target_lang": target_lang,
+        "system_prompt": custom_system_prompt,
+        "creator_name": creator_name,
+        "owner_work_id": owner,
+        **department_glossary_config,
+    }
+    jobs.create_job_state(
+        job_dir,
         job_type="doc_workspace",
         stage="queued",
         job_name=display_name,
-        owner_work_id=str(owner_work_id or "").strip() or None,
+        owner_work_id=owner or None,
         target_lang=target_lang,
-        payload={
-            "source_lang": source_lang,
-            "target_lang": target_lang,
-            "system_prompt": custom_system_prompt,
-            "creator_name": creator_name,
-            "owner_work_id": str(owner_work_id or "").strip(),
-        },
+        payload=payload,
+        meta=meta,
+        started_at=now_ts,
     )
 
     pdf_path = job_dir / "source.pdf"

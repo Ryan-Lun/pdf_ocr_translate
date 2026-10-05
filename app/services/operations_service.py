@@ -4,7 +4,7 @@ import click
 from flask import current_app
 from sqlalchemy import func, select
 
-from . import auth_store, job_store
+from . import alerts, auth_store, job_store, jobs
 from .schema_control import missing_columns, missing_schema_groups, required_schema_groups
 
 
@@ -46,7 +46,38 @@ def run_seed_bootstrap(app, *, include_auth: bool | None = None) -> dict[str, ob
         return result
 
 
+def run_job_state_sync(app, *, dry_run: bool = False) -> dict[str, object]:
+    with app.app_context():
+        return jobs.sync_legacy_jobs_from_disk(dry_run=dry_run)
+
+
 def register_operations_cli(app) -> None:
+
+    @app.cli.group("alerts")
+    def alerts_group() -> None:
+        """Alert operations."""
+
+    @alerts_group.command("test-teams")
+    def test_teams_alert_command() -> None:
+        result = alerts.send_teams_alert(
+            current_app.config,
+            source="alerts.test",
+            message="Teams Alert test",
+            bypass_dedup=True,
+        )
+        if not result.sent:
+            if result.reason == "disabled":
+                raise click.ClickException(
+                    "Teams Alert is disabled or TEAMS_ALERT_WEBHOOK_URL is empty."
+                )
+            parts = [f"Teams Alert test failed reason={result.reason or 'unknown'}"]
+            if result.status_code is not None:
+                parts.append(f"status_code={result.status_code}")
+            if result.response_text:
+                parts.append(f"response={result.response_text[:200]}")
+            raise click.ClickException(" ".join(parts))
+        click.echo(f"teams_alert_test ok=1 status_code={result.status_code}")
+
     @app.cli.command("schema-preflight")
     def schema_preflight_command() -> None:
         result = run_schema_preflight(current_app._get_current_object())
@@ -89,3 +120,31 @@ def register_operations_cli(app) -> None:
             f"roles={result.get('role_count', 0)} "
             f"admins={result.get('admin_count', 0)}"
         )
+
+    @app.cli.command("job-state-sync")
+    @click.option(
+        "--dry-run",
+        is_flag=True,
+        help="Report legacy job rows that would be created without writing SQL.",
+    )
+    def job_state_sync_command(dry_run: bool) -> None:
+        result = run_job_state_sync(current_app._get_current_object(), dry_run=dry_run)
+        click.echo(
+            "job_state_sync "
+            f"dry_run={'1' if dry_run else '0'} "
+            f"scanned={result['scanned']} "
+            f"created={result['created']} "
+            f"updated={result['updated']} "
+            f"would_create={result['would_create']} "
+            f"skipped={result['skipped']} "
+            f"errors={len(result['errors'])}"
+        )
+        for detail in result.get("details", []):
+            click.echo(
+                "job_state_sync_detail "
+                f"job_id={detail.get('job_id')} "
+                f"action={detail.get('action')} "
+                f"reason={detail.get('reason')}"
+            )
+        if result["errors"]:
+            raise click.ClickException("Some legacy jobs could not be synced.")

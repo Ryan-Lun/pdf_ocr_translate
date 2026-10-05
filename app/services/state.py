@@ -69,6 +69,21 @@ DOC_WORKSPACE_ROOT = OUT_ROOT / "doc_workspace"
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret").strip() or "dev-secret"
 SESSION_COOKIE_NAME = os.getenv("SESSION_COOKIE_NAME", "pdf_ocr_translate_session").strip() or "pdf_ocr_translate_session"
 
+
+def _positive_int_env_or_zero(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
+AUTH_IDLE_TIMEOUT_MINUTES = _positive_int_env_or_zero("AUTH_IDLE_TIMEOUT_MINUTES", 60)
+AUTH_MAX_SESSION_HOURS = _positive_int_env_or_zero("AUTH_MAX_SESSION_HOURS", 12)
+AUTH_IDLE_WARNING_MINUTES = _positive_int_env_or_zero("AUTH_IDLE_WARNING_MINUTES", 5)
+
 TABLE_RECOGNTION_V2_URL = os.getenv(
     "TABLE_RECOGNTION_V2_URL",
     os.getenv("TRITON_URL", "https://racks-editing-norm-timber.trycloudflare.com/table-recognition"),
@@ -91,6 +106,13 @@ def _float_env(name: str, default: float) -> float:
         return float(raw)
     except ValueError:
         return default
+
+
+TEAMS_ALERT_ENABLED = os.getenv("TEAMS_ALERT_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+TEAMS_ALERT_WEBHOOK_URL = os.getenv("TEAMS_ALERT_WEBHOOK_URL", "").strip()
+TEAMS_ALERT_TIMEOUT_SECONDS = max(0.1, _float_env("TEAMS_ALERT_TIMEOUT_SECONDS", 2.0))
+TEAMS_ALERT_DEDUP_SECONDS = max(0.0, _float_env("TEAMS_ALERT_DEDUP_SECONDS", 900.0))
+TEAMS_ALERT_HOST = os.getenv("TEAMS_ALERT_HOST", "").strip()
 
 
 TABLE_RECOGNTION_V2TIMEOUT_SECONDS = max(
@@ -124,6 +146,11 @@ GLOBAL_GLOSSARY_PATH = os.getenv(
 SYSTEM_GLOSSARY_PATH = os.getenv(
     "SYSTEM_GLOSSARY_PATH",
     str((BASE_DIR / "glossary" / "system_glossary.json")),
+)
+TRANSLATION_GLOSSARY_SOURCE = os.getenv("TRANSLATION_GLOSSARY_SOURCE", "sql").strip().lower()
+# Debug-only: keep disabled by default because enabling it writes each job's full glossary snapshot to glossary_context.json.
+GLOSSARY_CONTEXT_ARTIFACT_ENABLED = (
+    os.getenv("GLOSSARY_CONTEXT_ARTIFACT_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 )
 DOCUMENT_TEMPLATES_PATH = Path(
     os.getenv("DOCUMENT_TEMPLATES_PATH", str(TEMPLATE_ROOT / "document_templates.json"))
@@ -159,6 +186,42 @@ DOC_TRANSLATE_MODEL = openai_config.get_doc_translate_deployment()
 PDF_REALTIME_TRANSLATE_MODEL = openai_config.get_pdf_realtime_translate_deployment()
 WORD_TRANSLATE_MODEL = openai_config.get_word_translate_deployment()
 WORD_QUALITY_MODEL = openai_config.get_word_quality_deployment()
+LOCAL_WORD_PROVIDER_ENABLED = (
+    os.getenv("LOCAL_WORD_PROVIDER_ENABLED", "0").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+LOCAL_WORD_MODEL = os.getenv("LOCAL_WORD_MODEL", "").strip()
+LOCAL_WORD_BASE_URL = os.getenv("LOCAL_WORD_BASE_URL", "").strip().rstrip("/")
+LOCAL_WORD_API_KEY = os.getenv("LOCAL_WORD_API_KEY", "").strip()
+LOCAL_WORD_STAGE_2_ENABLED = (
+    os.getenv("LOCAL_WORD_STAGE_2_ENABLED", "1").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+LOCAL_WORD_REQUEST_CONCURRENCY = max(
+    1,
+    int(os.getenv("LOCAL_WORD_REQUEST_CONCURRENCY", "1")),
+)
+LOCAL_WORD_REQUESTS_PER_MINUTE = max(
+    1,
+    int(os.getenv("LOCAL_WORD_REQUESTS_PER_MINUTE", "60")),
+)
+LOCAL_WORD_ENABLE_THINKING = (
+    os.getenv("LOCAL_WORD_ENABLE_THINKING", "0").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+TRANSLATION_POST_EDIT_ENABLED = (
+    os.getenv("TRANSLATION_POST_EDIT_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+)
+TRANSLATION_POST_EDIT_MODEL = (
+    os.getenv("TRANSLATION_POST_EDIT_MODEL")
+    or os.getenv("TRANSLATION_POST_EDIT_DEPLOYMENT")
+    or WORD_TRANSLATE_MODEL
+).strip()
+TRANSLATION_POST_EDIT_TEMPERATURE = max(0.0, _float_env("TRANSLATION_POST_EDIT_TEMPERATURE", 0.0))
+TRANSLATION_POST_EDIT_MAX_TOKENS = max(
+    1,
+    int(os.getenv("TRANSLATION_POST_EDIT_MAX_TOKENS", "6000")),
+)
 DOC_TRANSLATE_MAX_CHARS = int(os.getenv("DOC_TRANSLATE_MAX_CHARS", "4000"))
 DOC_TRANSLATE_USE_AZURE = os.getenv("DOC_TRANSLATE_USE_AZURE", "0").strip() == "1"
 DOC_TRANSLATE_SYSTEM_PROMPT = os.getenv(
@@ -259,6 +322,7 @@ LDAP_USER_LOGIN_ATTR = os.getenv("LDAP_USER_LOGIN_ATTR", "sAMAccountName").strip
 LDAP_USER_OBJECT_FILTER = os.getenv("LDAP_USER_OBJECT_FILTER", "(&(objectClass=user)(!(objectClass=computer)))").strip() or "(&(objectClass=user)(!(objectClass=computer)))"
 LDAP_USER_DISPLAY_ATTR = os.getenv("LDAP_USER_DISPLAY_ATTR", "displayName").strip() or "displayName"
 LDAP_USER_EMAIL_ATTR = os.getenv("LDAP_USER_EMAIL_ATTR", "mail").strip() or "mail"
+LDAP_USER_DEPARTMENT_ATTR = os.getenv("LDAP_USER_DEPARTMENT_ATTR", "department").strip() or "department"
 LDAP_USER_SEARCH_SCOPE = os.getenv("LDAP_USER_SEARCH_SCOPE", "SUBTREE").strip() or "SUBTREE"
 LDAP_GROUP_GATE_ENABLED = _env_bool("LDAP_GROUP_GATE_ENABLED", False)
 ALLOWED_GROUP_DN = os.getenv("ALLOWED_GROUP_DN", "").strip()
@@ -267,6 +331,14 @@ PDF_OVERLAY_ENABLE_TRANSLATION_MEMORY = _env_bool(
     "PDF_OVERLAY_ENABLE_TRANSLATION_MEMORY",
     False,
 )
+
+TRANSLATION_MEMORY_ENABLED = _env_bool(
+    "TRANSLATION_MEMORY_ENABLED",
+    False,
+)
+TRANSLATION_MEMORY_FUZZY_THRESHOLD = float(os.getenv("TRANSLATION_MEMORY_FUZZY_THRESHOLD", "0.85"))
+TRANSLATION_MEMORY_FUZZY_LIMIT = max(0, int(os.getenv("TRANSLATION_MEMORY_FUZZY_LIMIT", "3")))
+TRANSLATION_MEMORY_MIN_FUZZY_CHARS = max(0, int(os.getenv("TRANSLATION_MEMORY_MIN_FUZZY_CHARS", "8")))
 
 TRANSLATION_MEMORY_PATH = Path(
     os.getenv("TRANSLATION_MEMORY_PATH", str(OUT_ROOT / "translation_memory.json"))

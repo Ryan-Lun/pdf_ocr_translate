@@ -5,10 +5,12 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, create_engine, func, inspect, select, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, create_engine, func, inspect, select, text
+from sqlalchemy.exc import IntegrityError, NoSuchTableError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from . import state
@@ -171,6 +173,219 @@ class DocumentTemplateRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class GlossaryAuditEventRecord(Base):
+    __tablename__ = "glossary_audit_events"
+    __table_args__ = (
+        Index("IX_glossary_audit_events_target", "target_type", "target_id", "created_at"),
+        Index("IX_glossary_audit_events_actor", "actor_work_id", "created_at"),
+        Index("IX_glossary_audit_events_action", "action", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    actor_work_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    before_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class DepartmentGlossaryLibraryRecord(Base):
+    __tablename__ = "department_glossary_libraries"
+    __table_args__ = (
+        Index("IX_department_glossary_libraries_code", "code", unique=True),
+        Index("IX_department_glossary_libraries_active_default", "is_active", "is_default"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    department_code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class GlossaryClassificationPreviewRecord(Base):
+    __tablename__ = "glossary_classification_previews"
+    __table_args__ = (
+        Index("IX_glossary_classification_previews_scope", "owner_work_id", "library_id", "status"),
+    )
+
+    preview_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    library_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    owner_work_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class GlossaryClassificationPreviewItemRecord(Base):
+    __tablename__ = "glossary_classification_preview_items"
+    __table_args__ = (
+        UniqueConstraint("preview_id", "item_id", name="UQ_glossary_classification_preview_items_item"),
+        Index("IX_glossary_classification_preview_items_status", "preview_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    preview_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    row_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_term: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_term: Mapped[str | None] = mapped_column(Text, nullable=True)
+    strict_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    suggested_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    classification_source: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    classification_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    classification_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    classifier_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    suggested_variants_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_variants_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class DepartmentGlossaryEntryRecord(Base):
+    __tablename__ = "department_glossary_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "library_id",
+            "source_lang",
+            "target_lang",
+            "source_term",
+            "status",
+            name="UQ_department_glossary_entries_term_status",
+        ),
+        Index(
+            "IX_department_glossary_entries_lookup",
+            "library_id",
+            "status",
+            "source_lang",
+            "target_lang",
+        ),
+        Index(
+            "IX_department_glossary_entries_term",
+            "library_id",
+            "source_lang",
+            "target_lang",
+            "source_term",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    library_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("department_glossary_libraries.id"),
+        nullable=False,
+        index=True,
+    )
+    source_lang: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    target_lang: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    source_term: Mapped[str] = mapped_column(String(500), nullable=False)
+    target_term: Mapped[str] = mapped_column(Text, nullable=False)
+    validation_type: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="strict_required",
+        server_default="strict_required",
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    classification_source: Mapped[str] = mapped_column(String(20), nullable=False, default="legacy", server_default="legacy")
+    classification_status: Mapped[str] = mapped_column(String(30), nullable=False, default="not_classified", server_default="not_classified")
+    suggested_validation_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    classification_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    classifier_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_work_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    updated_by_work_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class DepartmentGlossaryTermVariantRecord(Base):
+    __tablename__ = "department_glossary_term_variants"
+    __table_args__ = (
+        UniqueConstraint(
+            "entry_id",
+            "approved_variant",
+            "status",
+            name="UQ_department_glossary_term_variants_entry_variant_status",
+        ),
+        Index(
+            "IX_department_glossary_term_variants_lookup",
+            "library_id",
+            "source_lang",
+            "target_lang",
+            "status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entry_id: Mapped[int] = mapped_column(Integer, ForeignKey("department_glossary_entries.id"), nullable=False, index=True)
+    library_id: Mapped[int] = mapped_column(Integer, ForeignKey("department_glossary_libraries.id"), nullable=False, index=True)
+    source_lang: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_lang: Mapped[str] = mapped_column(String(20), nullable=False)
+    approved_variant: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="approved", index=True)
+    reviewed_by_work_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TranslationMemoryEntryRecord(Base):
+    __tablename__ = "translation_memory_entries"
+    __table_args__ = (
+        Index(
+            "IX_translation_memory_lookup",
+            "status",
+            "source_lang",
+            "target_lang",
+            "document_mode",
+            "source_hash",
+        ),
+        Index(
+            "IX_translation_memory_language_status",
+            "status",
+            "source_lang",
+            "target_lang",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    source_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_lang: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    target_lang: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    document_mode: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="approved", index=True)
+    source: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    source_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    source_metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exact_reuse_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reference_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_referenced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 _engine = None
 _session_factory: sessionmaker[Session] | None = None
 REQUIRED_TABLES = (
@@ -181,6 +396,11 @@ REQUIRED_TABLES = (
     "audit_logs",
     "system_error_logs",
     "document_templates",
+    "translation_memory_entries",
+    "department_glossary_libraries",
+    "department_glossary_entries",
+    "department_glossary_term_variants",
+    "glossary_audit_events",
 )
 
 
@@ -239,15 +459,67 @@ def _ensure_compatible_columns() -> None:
     inspector = inspect(_engine)
     schema = inspection_schema(_engine)
     table_names = {name.lower() for name in inspector.get_table_names(schema=schema)}
+
+    def existing_columns(table_name: str) -> set[str]:
+        try:
+            return {
+                col["name"].lower()
+                for col in inspector.get_columns(table_name, schema=schema)
+            }
+        except NoSuchTableError:
+            return set()
+
     with _engine.begin() as conn:
         if "jobs" in table_names:
-            job_columns = {col["name"].lower() for col in inspector.get_columns("jobs", schema=schema)}
-            if "owner_work_id" not in job_columns:
+            job_columns = existing_columns("jobs")
+            if job_columns and "owner_work_id" not in job_columns:
                 conn.execute(text(f"ALTER TABLE {qualified_table_name('jobs', _engine)} ADD owner_work_id NVARCHAR(100) NULL;"))
         if "document_templates" in table_names:
-            template_columns = {col["name"].lower() for col in inspector.get_columns("document_templates", schema=schema)}
-            if "owner_work_id" not in template_columns:
+            template_columns = existing_columns("document_templates")
+            if template_columns and "owner_work_id" not in template_columns:
                 conn.execute(text(f"ALTER TABLE {qualified_table_name('document_templates', _engine)} ADD owner_work_id NVARCHAR(100) NULL;"))
+        if "translation_memory_entries" in table_names:
+            tm_columns = existing_columns("translation_memory_entries")
+            if tm_columns and "source_hash" not in tm_columns:
+                conn.execute(text(f"ALTER TABLE {qualified_table_name('translation_memory_entries', _engine)} ADD source_hash VARCHAR(64) NULL;"))
+        if "glossary_classification_preview_items" in table_names:
+            preview_columns = existing_columns("glossary_classification_preview_items")
+            for column_name, definition in (
+                ("suggested_variants_json", "NVARCHAR(MAX) NULL"),
+                ("approved_variants_json", "NVARCHAR(MAX) NULL"),
+            ):
+                if preview_columns and column_name not in preview_columns:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE {qualified_table_name('glossary_classification_preview_items', _engine)} "
+                            f"ADD {column_name} {definition};"
+                        )
+                    )
+        if "department_glossary_entries" in table_names:
+            glossary_columns = existing_columns("department_glossary_entries")
+            if glossary_columns and "validation_type" not in glossary_columns:
+                conn.execute(
+                    text(
+                        f"ALTER TABLE {qualified_table_name('department_glossary_entries', _engine)} "
+                        "ADD validation_type VARCHAR(30) NOT NULL DEFAULT ('strict_required');"
+                    )
+                )
+            compatibility_columns = (
+                ("classification_source", "VARCHAR(20) NOT NULL DEFAULT ('legacy')"),
+                ("classification_status", "VARCHAR(30) NOT NULL DEFAULT ('not_classified')"),
+                ("suggested_validation_type", "VARCHAR(30) NULL"),
+                ("classification_reason", "NVARCHAR(240) NULL"),
+                ("classifier_model", "NVARCHAR(200) NULL"),
+                ("classified_at", "DATETIMEOFFSET NULL"),
+            )
+            for column_name, definition in compatibility_columns:
+                if glossary_columns and column_name not in glossary_columns:
+                    conn.execute(
+                        text(
+                            f"ALTER TABLE {qualified_table_name('department_glossary_entries', _engine)} "
+                            f"ADD {column_name} {definition};"
+                        )
+                    )
 
 
 def _assert_required_tables() -> None:
@@ -265,7 +537,12 @@ def _assert_required_tables() -> None:
             'editor_presence',
             'audit_logs',
             'system_error_logs',
-            'document_templates'
+            'document_templates',
+            'translation_memory_entries',
+            'department_glossary_libraries',
+            'department_glossary_entries',
+            'department_glossary_term_variants',
+            'glossary_audit_events'
           );
         """
     )
@@ -341,10 +618,16 @@ def create_job(
     target_lang: str | None = None,
     document_mode: str | None = None,
     payload: dict[str, Any] | None = None,
+    error_message: str | None = None,
+    worker_id: str | None = None,
     started_at: datetime | None = None,
     completed_at: datetime | None = None,
+    created_at: datetime | None = None,
+    updated_at: datetime | None = None,
 ) -> None:
     now = utcnow()
+    created = created_at or now
+    updated = updated_at or created
     with session_scope() as session:
         session.add(
             JobRecord(
@@ -358,14 +641,14 @@ def create_job(
                 target_lang=target_lang,
                 document_mode=document_mode,
                 payload_json=_serialize_payload(payload),
-                error_message=None,
+                error_message=error_message,
                 cancel_requested=False,
                 retry_count=0,
-                worker_id=None,
+                worker_id=worker_id,
                 started_at=started_at,
                 completed_at=completed_at,
-                created_at=now,
-                updated_at=now,
+                created_at=created,
+                updated_at=updated,
             )
         )
 
@@ -411,26 +694,49 @@ def upsert_editor_presence(
     cleaned_work_id = " ".join(str(work_id or "").split()).strip()
     if not job_id or not cleaned_work_id:
         return
-    now = utcnow()
-    with session_scope() as session:
-        record = session.get(EditorPresenceRecord, (job_id, cleaned_work_id))
-        if record is None:
-            session.add(
-                EditorPresenceRecord(
-                    job_id=job_id,
-                    work_id=cleaned_work_id,
-                    display_name=str(display_name or "").strip() or None,
-                    remote_addr=str(remote_addr or "").strip() or None,
-                    user_agent=str(user_agent or "").strip()[:500] or None,
-                    created_at=now,
-                    last_seen_at=now,
-                )
-            )
+    params = {
+        "job_id": job_id,
+        "work_id": cleaned_work_id,
+        "display_name": str(display_name or "").strip() or None,
+        "remote_addr": str(remote_addr or "").strip() or None,
+        "user_agent": str(user_agent or "").strip()[:500] or None,
+    }
+    table_name = qualified_table_name(EditorPresenceRecord.__tablename__)
+    # SERIALIZABLE takes a key-range lock when the presence row is absent. This
+    # makes the update-or-insert operation atomic for concurrent heartbeats.
+    statement = text(
+        f"""
+        UPDATE {table_name} WITH (UPDLOCK, SERIALIZABLE)
+        SET
+            display_name = COALESCE(:display_name, display_name),
+            remote_addr = :remote_addr,
+            user_agent = :user_agent,
+            last_seen_at = SYSUTCDATETIME()
+        WHERE job_id = :job_id AND work_id = :work_id;
+
+        IF @@ROWCOUNT = 0
+        BEGIN
+            INSERT INTO {table_name} (
+                job_id, work_id, display_name, remote_addr,
+                user_agent, created_at, last_seen_at
+            ) VALUES (
+                :job_id, :work_id, :display_name, :remote_addr,
+                :user_agent, SYSUTCDATETIME(), SYSUTCDATETIME()
+            );
+        END
+        """
+    )
+    for attempt in range(3):
+        try:
+            with session_scope() as session:
+                session.execute(statement, params)
             return
-        record.display_name = str(display_name or "").strip() or record.display_name
-        record.remote_addr = str(remote_addr or "").strip() or None
-        record.user_agent = str(user_agent or "").strip()[:500] or None
-        record.last_seen_at = now
+        except (IntegrityError, OperationalError) as exc:
+            message = str(exc).lower()
+            is_retryable = any(marker in message for marker in ("2627", "2601", "1205", "deadlock"))
+            if not is_retryable or attempt == 2:
+                raise
+            time.sleep(0.025 * (attempt + 1))
 
 
 def list_active_editor_presence(
@@ -626,6 +932,7 @@ def claim_next_job(
     pdf_translate_limit = max(0, int(concurrency_limits.get("pdf_translate", 1)))
     doc_limit = max(0, int(concurrency_limits.get("doc_workspace", 1)))
     word_limit = max(0, int(concurrency_limits.get("word_translate", 1)))
+    classification_limit = max(0, int(concurrency_limits.get("glossary_classification", 1)))
     with session_scope() as session:
         bind = session.get_bind()
         if bind is None or bind.dialect.name != "mssql":
@@ -673,6 +980,14 @@ def claim_next_job(
                               AND active.status IN ('running', 'cancel_requested')
                               AND active.worker_id IS NOT NULL
                         ) < :word_limit)
+                        OR
+                        (job_type = 'glossary_classification' AND :classification_limit > 0 AND (
+                            SELECT COUNT(*)
+                            FROM {jobs_table} AS active
+                            WHERE active.job_type = 'glossary_classification'
+                              AND active.status IN ('running', 'cancel_requested')
+                              AND active.worker_id IS NOT NULL
+                        ) < :classification_limit)
                       )
                     ORDER BY created_at ASC
                 )
@@ -694,6 +1009,7 @@ def claim_next_job(
                 "pdf_translate_limit": pdf_translate_limit,
                 "doc_limit": doc_limit,
                 "word_limit": word_limit,
+                "classification_limit": classification_limit,
             },
         )
         row = result.first()

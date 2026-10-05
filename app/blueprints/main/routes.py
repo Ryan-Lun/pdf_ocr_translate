@@ -4,10 +4,22 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
-from flask import Blueprint, abort, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask_login import current_user
 
-from ...services import audit_service, authz_service, doc_workspace, document_templates, jobs, pipeline, state, submit_quota, word_translate
+from ...services import (
+    audit_service,
+    authz_service,
+    doc_workspace,
+    document_templates,
+    glossary,
+    jobs,
+    pipeline,
+    state,
+    submit_quota,
+    translation_providers,
+    word_translate,
+)
 
 main_bp = Blueprint(
     "main",
@@ -16,6 +28,30 @@ main_bp = Blueprint(
     static_folder="static",
     static_url_path="/static/main",
 )
+
+
+def _active_department_glossary_libraries() -> list[glossary.DepartmentGlossaryLibrary]:
+    return glossary.list_department_glossary_libraries(active_only=True)
+
+
+def _department_glossary_source_lang(source_lang: str) -> str:
+    return "zh" if str(source_lang or "").strip().lower() == "auto" else source_lang
+
+
+def _resolve_department_glossary_submission(
+    *,
+    source_lang: str,
+    target_lang: str,
+) -> dict[str, object]:
+    try:
+        selected = glossary.resolve_selected_department_glossary(
+            request.form.get("department_glossary_library_id"),
+            source_lang=_department_glossary_source_lang(source_lang),
+            target_lang=target_lang,
+        )
+    except glossary.DepartmentGlossarySelectionError as exc:
+        abort(400, exc.user_message)
+    return selected.to_context()
 
 
 def _safe_upload_name(filename: str, fallback_ext: str) -> str:
@@ -120,6 +156,7 @@ def overlay_workspace() -> str:
         "main/overlay_workspace.html",
         batch_model=state.AZURE_BATCH_MODEL,
         realtime_model=state.PDF_REALTIME_TRANSLATE_MODEL,
+        department_glossary_libraries=_active_department_glossary_libraries(),
     )
 
 
@@ -130,7 +167,14 @@ def overlay_templates_page() -> str:
 
 @main_bp.route("/workspace/glossary", methods=["GET"], endpoint="glossary_page")
 def glossary_page() -> str:
-    return render_template("main/glossary_manager.html")
+    glossary_can_write = (
+        not current_app.config.get("AUTH_ENABLED", False)
+        or authz_service.user_is_admin(current_user)
+    )
+    return render_template(
+        "main/glossary_manager.html",
+        glossary_can_write=glossary_can_write,
+    )
 
 
 @main_bp.route(
@@ -161,12 +205,21 @@ def template_editor_page(job_id: str) -> str:
 
 @main_bp.route("/workspace/pdf-doc", methods=["GET"], endpoint="doc_workspace_page")
 def doc_workspace_page() -> str:
-    return render_template("main/doc_workspace.html")
+    return render_template(
+        "main/doc_workspace.html",
+        department_glossary_libraries=_active_department_glossary_libraries(),
+    )
 
 
 @main_bp.route("/workspace/word", methods=["GET"], endpoint="word_workspace_page")
 def word_workspace_page() -> str:
-    return render_template("main/word_workspace.html")
+    return render_template(
+        "main/word_workspace.html",
+        department_glossary_libraries=_active_department_glossary_libraries(),
+        local_word_provider_enabled=bool(
+            current_app.config.get("LOCAL_WORD_PROVIDER_ENABLED", False)
+        ),
+    )
 
 
 @main_bp.route("/upload", methods=["POST"], endpoint="upload")
@@ -210,6 +263,10 @@ def upload() -> str:
     _enforce_submit_quota(creator_name)
     if keep_lang not in {"all", "zh", "en"}:
         keep_lang = "all"
+    department_glossary_context = _resolve_department_glossary_submission(
+        source_lang=translate_source_lang,
+        target_lang=translate_target_lang,
+    )
 
     for file in upload_files:
         if not file or file.filename == "":
@@ -225,6 +282,8 @@ def upload() -> str:
             enqueue_options["owner_work_id"] = owner_work_id
         if page_numbers:
             enqueue_options["page_numbers"] = page_numbers
+        if department_glossary_context:
+            enqueue_options["department_glossary_context"] = department_glossary_context
         created_job_id = pipeline.enqueue_job_from_upload(
             tmp_path,
             display_name,
@@ -352,6 +411,15 @@ def upload_doc_workspace() -> str:
     creator_name = _current_creator_name()
     owner_work_id = _current_owner_work_id()
     _enforce_submit_quota(creator_name)
+    department_glossary_context = _resolve_department_glossary_submission(
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
+    enqueue_options = (
+        {"department_glossary_context": department_glossary_context}
+        if department_glossary_context
+        else {}
+    )
 
     for file in files:
         if not file or file.filename == "":
@@ -370,6 +438,7 @@ def upload_doc_workspace() -> str:
             creator_name,
             owner_work_id,
             system_prompt=system_prompt,
+            **enqueue_options,
         )
         audit_service.record_audit(
             "job_upload",
@@ -402,11 +471,61 @@ def upload_word_workspace() -> str:
 
     source_lang = request.form.get("source_lang", "auto").strip() or "auto"
     target_lang = request.form.get("target_lang", "en").strip() or "en"
+    try:
+        translation_provider = translation_providers.normalize_translation_provider(
+            request.form.get("translation_provider")
+        )
+        provider_available = (
+            translation_providers.word_translation_provider_is_available(
+                translation_provider,
+                local_enabled=bool(
+                    current_app.config.get("LOCAL_WORD_PROVIDER_ENABLED", False)
+                ),
+            )
+        )
+    except ValueError as exc:
+        abort(400, str(exc))
+    if not provider_available:
+        abort(400, "Selected Translation Provider is not available.")
+    if (
+        translation_provider == translation_providers.LOCAL_TRANSLATION_PROVIDER
+        and not translation_providers.local_word_language_direction_is_supported(
+            source_lang,
+            target_lang,
+        )
+    ):
+        abort(
+            400,
+            "Local Word Translation Provider only supports auto or Traditional Chinese to English.",
+        )
+    translation_model = translation_providers.word_translation_model_snapshot(
+        translation_provider,
+        cloud_model=current_app.config.get("WORD_TRANSLATE_MODEL", ""),
+        local_model=current_app.config.get("LOCAL_WORD_MODEL", ""),
+    )
+    if not translation_model:
+        abort(400, "Selected Translation Provider has no configured model.")
     retain_terms = request.form.get("retain_terms", "")
     system_prompt = request.form.get("system_prompt", "").strip()
+    layout_mode = word_translate.normalize_word_layout_mode(request.form.get("layout_mode"))
+    translate_tables = word_translate.normalize_translate_tables(request.form.get("translate_tables"))
+    if translation_provider == translation_providers.LOCAL_TRANSLATION_PROVIDER:
+        layout_mode = word_translate.WORD_LAYOUT_BILINGUAL_BELOW
+        # Local quality-document mode translates tables, while the provider-specific
+        # writeback rule excludes the first body top-level table.
+        translate_tables = True
     creator_name = _current_creator_name()
     owner_work_id = _current_owner_work_id()
     _enforce_submit_quota(creator_name)
+    department_glossary_context = _resolve_department_glossary_submission(
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
+    enqueue_options = (
+        {"department_glossary_context": department_glossary_context}
+        if department_glossary_context
+        else {}
+    )
 
     for file in files:
         if not file or file.filename == "":
@@ -426,6 +545,11 @@ def upload_word_workspace() -> str:
             owner_work_id=owner_work_id,
             retain_terms_raw=retain_terms,
             system_prompt=system_prompt,
+            layout_mode=layout_mode,
+            translate_tables=translate_tables,
+            translation_provider=translation_provider,
+            translation_model=translation_model,
+            **enqueue_options,
         )
         audit_service.record_audit(
             "job_upload",
@@ -435,6 +559,10 @@ def upload_word_workspace() -> str:
                 "filename": file.filename or "",
                 "source_lang": source_lang,
                 "target_lang": target_lang,
+                "layout_mode": layout_mode,
+                "translate_tables": translate_tables,
+                "translation_provider": translation_provider,
+                "translation_model": translation_model,
             },
             job_id=created_job_id,
         )
