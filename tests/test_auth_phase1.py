@@ -148,6 +148,39 @@ def test_api_session_absolute_timeout_wins_over_recent_activity(auth_client, mon
     assert response.get_json()["error_code"] == "AUTH_SESSION_EXPIRED"
 
 
+def test_session_expiry_does_not_change_running_job_state(auth_client, monkeypatch):
+    job_id = "f" * 32
+    job_store.create_job(
+        job_id=job_id,
+        job_type="ocr_overlay",
+        stage="translate",
+        status="running",
+        worker_id="worker-test",
+    )
+    try:
+        auth_client.application.config.update(
+            AUTH_IDLE_TIMEOUT_MINUTES=1,
+            AUTH_MAX_SESSION_HOURS=12,
+        )
+        monkeypatch.setattr(session_policy.time, "time", lambda: 10_000)
+        _login_stub(auth_client)
+        with auth_client.session_transaction() as flask_session:
+            flask_session[session_policy.SESSION_LAST_ACTIVITY_KEY] = 9_900
+
+        response = auth_client.get("/api/jobs")
+
+        assert response.status_code == 401
+        record = job_store.get_job(job_id)
+        assert record is not None
+        assert record.status == "running"
+        assert record.cancel_requested is False
+    finally:
+        with job_store.session_scope() as session:
+            record = session.get(job_store.JobRecord, job_id)
+            if record is not None:
+                session.delete(record)
+
+
 def test_editor_presence_heartbeat_does_not_refresh_idle_activity(auth_app):
     with auth_app.test_request_context("/api/job/job/editor-presence", method="POST"):
         request.url_rule = SimpleNamespace(endpoint="api.editor_presence")
