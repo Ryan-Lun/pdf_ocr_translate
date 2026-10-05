@@ -3,7 +3,7 @@ from __future__ import annotations
 from flask import current_app, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_user, logout_user
 
-from ...services import audit_service, auth_service
+from ...services import audit_service, auth_service, session_policy
 from ...services import auth_policy
 from ...services.authz_service import sanitize_next_url
 from .blueprint import auth_bp
@@ -47,6 +47,7 @@ def login():
             )
         else:
             login_user(user)
+            session_policy.start_session()
             audit_service.record_audit(
                 "auth_login",
                 actor={"work_id": user.work_id, "label": user.display_name},

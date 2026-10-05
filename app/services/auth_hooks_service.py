@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from flask import jsonify, redirect, request, url_for
-from flask_login import current_user
+from flask_login import current_user, logout_user
 
-from . import auth_store
+from . import auth_store, session_policy
 from .authz_service import sanitize_next_url
 
 
@@ -45,6 +45,13 @@ def enforce_login_for_request(app):
         return None
 
     if current_user.is_authenticated:
+        if session_policy.is_expired():
+            logout_user()
+            if request.path.startswith("/api/"):
+                return session_policy.expired_response()
+            return redirect(url_for("auth.login", next=sanitize_next_url(request.full_path)))
+        if session_policy.is_qualifying_activity():
+            session_policy.touch_activity()
         return None
 
     if request.path.startswith("/api/"):

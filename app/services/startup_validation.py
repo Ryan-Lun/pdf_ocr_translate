@@ -36,13 +36,35 @@ def _is_development_endpoint(value: str) -> bool:
     return hostname == "trycloudflare.com" or hostname.endswith(".trycloudflare.com")
 
 
+def _session_timeout_errors(config: Any) -> list[str]:
+    errors: list[str] = []
+    values = (
+        ("AUTH_IDLE_TIMEOUT_MINUTES", config.get("AUTH_IDLE_TIMEOUT_MINUTES")),
+        ("AUTH_MAX_SESSION_HOURS", config.get("AUTH_MAX_SESSION_HOURS")),
+        ("AUTH_IDLE_WARNING_MINUTES", config.get("AUTH_IDLE_WARNING_MINUTES")),
+    )
+    for key, value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            errors.append(f"{key} must be a positive number.")
+    idle_minutes = config.get("AUTH_IDLE_TIMEOUT_MINUTES")
+    warning_minutes = config.get("AUTH_IDLE_WARNING_MINUTES")
+    if (
+        isinstance(idle_minutes, (int, float))
+        and isinstance(warning_minutes, (int, float))
+        and warning_minutes >= idle_minutes
+    ):
+        errors.append("AUTH_IDLE_WARNING_MINUTES must be less than AUTH_IDLE_TIMEOUT_MINUTES.")
+    return errors
+
+
 def validate_startup_config(config: Any) -> None:
     """Validate startup configuration shared by web and worker processes."""
 
+    errors = _session_timeout_errors(config)
     if not _is_production(config):
+        if errors:
+            raise RuntimeError("Invalid session timeout configuration: " + "; ".join(errors))
         return
-
-    errors: list[str] = []
 
     secret_key = _clean(config.get("SECRET_KEY"))
     if not secret_key or secret_key == "dev-secret":

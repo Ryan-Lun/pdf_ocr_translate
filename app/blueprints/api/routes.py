@@ -10,7 +10,7 @@ from .shared import (
 )
 
 # Import route modules for blueprint registration side effects.
-from . import job_routes, template_routes, glossary_routes, editor_routes, download_routes, stream_routes  # noqa: F401,E501
+from . import auth_routes, job_routes, template_routes, glossary_routes, editor_routes, download_routes, stream_routes  # noqa: F401,E501
 
 __all__ = [
     "api_bp",

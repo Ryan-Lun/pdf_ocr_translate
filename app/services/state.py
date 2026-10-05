@@ -69,6 +69,21 @@ DOC_WORKSPACE_ROOT = OUT_ROOT / "doc_workspace"
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret").strip() or "dev-secret"
 SESSION_COOKIE_NAME = os.getenv("SESSION_COOKIE_NAME", "pdf_ocr_translate_session").strip() or "pdf_ocr_translate_session"
 
+
+def _positive_int_env_or_zero(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
+AUTH_IDLE_TIMEOUT_MINUTES = _positive_int_env_or_zero("AUTH_IDLE_TIMEOUT_MINUTES", 60)
+AUTH_MAX_SESSION_HOURS = _positive_int_env_or_zero("AUTH_MAX_SESSION_HOURS", 12)
+AUTH_IDLE_WARNING_MINUTES = _positive_int_env_or_zero("AUTH_IDLE_WARNING_MINUTES", 5)
+
 TABLE_RECOGNTION_V2_URL = os.getenv(
     "TABLE_RECOGNTION_V2_URL",
     os.getenv("TRITON_URL", "https://racks-editing-norm-timber.trycloudflare.com/table-recognition"),

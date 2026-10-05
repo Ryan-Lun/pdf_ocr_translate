@@ -60,6 +60,7 @@ def test_api_route_split_preserves_existing_urls_and_endpoint_names(app):
         ("api.retranslate_document", "/api/job/<job_id>/retranslate-document", "POST"),
         ("api.retranslate_region", "/api/job/<job_id>/retranslate-region", "POST"),
         ("api.retry_job", "/api/job/<job_id>/retry", "POST"),
+        ("api.refresh_auth_session", "/api/auth/session/refresh", "POST"),
         ("api.save_job", "/api/job/<job_id>/save", "POST"),
         ("api.save_system_prompt", "/api/job/<job_id>/system-prompt", "POST"),
         ("api.template_jobs_stream", "/api/template-jobs/stream", "GET"),

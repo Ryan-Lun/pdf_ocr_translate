@@ -93,6 +93,25 @@ def test_production_startup_rejects_unsafe_auth_and_cookie_settings(
 @pytest.mark.parametrize(
     ("setting", "value", "message"),
     [
+        ("AUTH_IDLE_TIMEOUT_MINUTES", 0, "AUTH_IDLE_TIMEOUT_MINUTES"),
+        ("AUTH_MAX_SESSION_HOURS", -1, "AUTH_MAX_SESSION_HOURS"),
+        ("AUTH_IDLE_WARNING_MINUTES", 0, "AUTH_IDLE_WARNING_MINUTES"),
+        ("AUTH_IDLE_WARNING_MINUTES", 60, "AUTH_IDLE_WARNING_MINUTES must be less"),
+    ],
+)
+def test_production_startup_rejects_invalid_session_timeout_settings(
+    monkeypatch, setting, value, message
+):
+    _configure_valid_production(monkeypatch)
+    monkeypatch.setattr(ProductionConfig, setting, value)
+
+    with pytest.raises(RuntimeError, match=message):
+        create_app("production")
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "message"),
+    [
         ("LDAP_HOST", "", "LDAP_HOST"),
         ("LDAP_BASE_DN", "", "LDAP_BASE_DN"),
         ("LDAP_BIND_DN", "", "LDAP_BIND_DN"),
