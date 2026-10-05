@@ -6,7 +6,7 @@ from app.services import glossary_classifier, state
 def _configured_classifier(monkeypatch):
     monkeypatch.setattr(state, "OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(state, "AZURE_BASE_URL", "https://example.test/openai/v1/")
-    monkeypatch.setattr(state, "DOC_TRANSLATE_MODEL", "doc-translate-model")
+    monkeypatch.setattr(state, "WORD_TRANSLATE_MODEL", "word-translate-deployment")
 
 
 def _response(content: str):
@@ -44,9 +44,9 @@ def test_classifier_returns_allowlisted_ai_result(monkeypatch):
         "classification_status": "succeeded",
         "suggested_validation_type": "lexical_required",
         "classification_reason": "一般用語。",
-        "classifier_model": "doc-translate-model",
+        "classifier_model": "word-translate-deployment",
     }
-    assert calls[0]["model"] == "doc-translate-model"
+    assert calls[0]["model"] == "word-translate-deployment"
     assert calls[0]["temperature"] == 0
     prompt = calls[0]["messages"][0]["content"]
     assert "include its standard plural form" in prompt
@@ -86,7 +86,7 @@ def test_classifier_invalid_response_retries_then_uses_safe_lexical_fallback(mon
 def test_classifier_without_azure_configuration_does_not_create_client(monkeypatch):
     monkeypatch.setattr(state, "OPENAI_API_KEY", "")
     monkeypatch.setattr(state, "AZURE_BASE_URL", "")
-    monkeypatch.setattr(state, "DOC_TRANSLATE_MODEL", "")
+    monkeypatch.setattr(state, "WORD_TRANSLATE_MODEL", "")
 
     result = glossary_classifier.classify_single_entry(
         source_term="腐蝕",

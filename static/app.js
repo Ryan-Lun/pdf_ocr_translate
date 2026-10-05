@@ -3924,6 +3924,46 @@ function buildSavePayload() {
   };
 }
 
+
+function restoreExpiredEditorSnapshot(snapshot) {
+  if (!snapshot || snapshot.jobId !== document.body.dataset.jobId || !snapshot.payload?.pages) return false;
+  const pagesByIndex = new Map(state.pages.map((page) => [page.pageIndex, page]));
+  snapshot.payload.pages.forEach((savedPage) => {
+    const page = pagesByIndex.get(savedPage.page_index_0based);
+    if (!page) return;
+    const boxesById = new Map(page.boxes.map((box) => [String(box.id), box]));
+    (savedPage.boxes || []).forEach((savedBox) => {
+      const box = boxesById.get(String(savedBox.id));
+      if (!box) return;
+      box.deleted = !!savedBox.deleted;
+      if (savedBox.bbox) box.bbox = savedBox.bbox;
+      if (savedBox.text !== undefined) box.text = savedBox.text;
+      if (savedBox.font_size !== undefined) box.fontSize = savedBox.font_size;
+      if (savedBox.no_clip !== undefined) box.noClip = !!savedBox.no_clip;
+      if (savedBox.color !== undefined) box.color = savedBox.color;
+      if (savedBox.text_align !== undefined) box.align = normalizeTextAlign(savedBox.text_align);
+      if (savedBox.rotation !== undefined) box.rotation = normalizeBoxRotation(savedBox.rotation);
+    });
+  });
+  renderPages();
+  refreshAllConsistencyPanels();
+  if (Number.isInteger(snapshot.activePageIdx)) setActivePage(snapshot.activePageIdx, { scroll: false });
+  resetHistory();
+  setStatus("已恢復登入前未儲存的編輯內容，請重新儲存");
+  return true;
+}
+
+function registerAuthSessionEditorState() {
+  if (!window.pdfOcrSession) return;
+  window.pdfOcrSession.registerEditorState({
+    capture: () => ({
+      jobId: document.body.dataset.jobId,
+      activePageIdx: state.activePageIdx,
+      payload: buildSavePayload(),
+    }),
+  });
+}
+
 async function retranslateSelectedRegion(pageIdx, bbox) {
   const jobId = document.body.dataset.jobId;
   const page = state.pages[pageIdx];
@@ -4075,6 +4115,7 @@ async function saveEdits(shouldDownload = false, options = {}) {
           triggerDownload(body.edited_pdf_url, state.downloadName);
         }
       }
+      if (window.pdfOcrSession) window.pdfOcrSession.clearEditorSnapshot();
       if (!silent) {
         setStatus("Edits saved.");
       }
@@ -4087,12 +4128,14 @@ async function saveEdits(shouldDownload = false, options = {}) {
     setStatus("Save failed. Check console/logs.");
     return false;
   } finally {
-    if (saveBtn) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = originalText || "Save edits";
-    }
-    if (downloadBtn) {
-      downloadBtn.disabled = false;
+    if (!window.pdfOcrSession?.isExpired()) {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = originalText || "Save edits";
+      }
+      if (downloadBtn) {
+        downloadBtn.disabled = false;
+      }
     }
   }
 }
@@ -4992,6 +5035,9 @@ async function init() {
   setSelectionMode("boxes");
   const data = await loadJobData(jobId);
   if (!data) return;
+  registerAuthSessionEditorState();
+  const expiredSnapshot = window.pdfOcrSession?.consumeEditorSnapshot();
+  if (expiredSnapshot) restoreExpiredEditorSnapshot(expiredSnapshot);
   glossaryEntries = Array.isArray(data.glossary) ? data.glossary : [];
   renderGlossaryQuickState();
   loadGlossary();

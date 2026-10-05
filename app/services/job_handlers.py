@@ -240,7 +240,7 @@ class GlossaryClassificationJobHandler:
                         stage="glossary_classification",
                         external_service="openai",
                         translation_provider="cloud",
-                        deployment=state.DOC_TRANSLATE_MODEL,
+                        deployment=state.WORD_TRANSLATE_MODEL,
                         failure_kind="provider_unavailable",
                     ),
                     "preview_id": preview_id,

@@ -49,6 +49,43 @@ def test_default_job_handler_registry_resolves_supported_job_types():
     assert registry.resolve("unknown") is None
 
 
+def test_worker_process_does_not_depend_on_flask_session(app, tmp_path, monkeypatch):
+    job_id = _job_id()
+    job_dir = tmp_path / job_id
+    job_dir.mkdir()
+    monkeypatch.setattr(jobs, "job_dir", lambda value: job_dir)
+    calls = []
+
+    class FakeHandler:
+        job_type = "ocr_overlay"
+
+        def handle(self, context):
+            calls.append(context.job_id)
+
+    class FakeRegistry:
+        def resolve(self, job_type):
+            return FakeHandler()
+
+    def session_must_not_be_read(*args, **kwargs):
+        raise AssertionError("worker must not depend on browser session state")
+
+    monkeypatch.setattr("app.services.session_policy.is_expired", session_must_not_be_read)
+    monkeypatch.setattr(worker, "JOB_HANDLER_REGISTRY", FakeRegistry())
+    job_store.create_job(
+        job_id=job_id,
+        job_type="ocr_overlay",
+        stage="translate",
+        status="running",
+        worker_id="worker-test",
+    )
+
+    try:
+        worker.process_job(job_id)
+        assert calls == [job_id]
+    finally:
+        _delete_job(job_id)
+
+
 def test_process_job_dispatches_supported_job_through_registry(app, tmp_path, monkeypatch):
     job_id = _job_id()
     job_dir = tmp_path / job_id

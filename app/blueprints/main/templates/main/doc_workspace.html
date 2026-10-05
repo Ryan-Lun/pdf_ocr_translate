@@ -109,6 +109,9 @@
         <div id="docJobsPagination" class="jobs-pagination"></div>
       </section>
     </main>
+{% if auth_enabled and current_user %}
+    <script src="{{ static_asset_url('session_client.js') }}"></script>
+{% endif %}
     <script src="{{ static_asset_url('upload_files.js') }}"></script>
     <script src="{{ static_asset_url('job_filters.js') }}"></script>
     <script>
