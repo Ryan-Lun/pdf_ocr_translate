@@ -90,6 +90,9 @@
       </div>
     </div>
 
+{% if auth_enabled and current_user %}
+    <script src="{{ static_asset_url('session_client.js') }}"></script>
+{% endif %}
     <script src="{{ static_asset_url('job_filters.js') }}"></script>
     <script>
       const templatesList = document.getElementById("templatesList");

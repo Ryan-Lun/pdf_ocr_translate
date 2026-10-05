@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
+from flask import request
 from sqlalchemy import text
 
 from app import create_app
@@ -143,6 +146,12 @@ def test_api_session_absolute_timeout_wins_over_recent_activity(auth_client, mon
 
     assert response.status_code == 401
     assert response.get_json()["error_code"] == "AUTH_SESSION_EXPIRED"
+
+
+def test_editor_presence_heartbeat_does_not_refresh_idle_activity(auth_app):
+    with auth_app.test_request_context("/api/job/job/editor-presence", method="POST"):
+        request.url_rule = SimpleNamespace(endpoint="api.editor_presence")
+        assert session_policy.is_qualifying_activity() is False
 
 
 def test_api_get_polling_does_not_refresh_idle_activity(auth_client, monkeypatch):

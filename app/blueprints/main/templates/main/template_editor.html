@@ -300,6 +300,9 @@
         </div>
       </div>
     </div>
-<script src="{{ static_asset_url('template_editor.js') }}"></script>
+{% if auth_enabled and current_user %}
+<script src="{{ static_asset_url('session_client.js') }}"></script>
+{% endif %}
+    <script src="{{ static_asset_url('template_editor.js') }}"></script>
   </body>
 </html>

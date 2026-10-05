@@ -81,7 +81,7 @@ def touch_activity(*, force: bool = False, now: int | None = None) -> None:
 
 
 def is_qualifying_activity() -> bool:
-    if request.endpoint == "static":
+    if request.endpoint in {"static", "api.editor_presence", "api.refresh_auth_session"}:
         return False
     if request.method in {"HEAD", "OPTIONS"}:
         return False
