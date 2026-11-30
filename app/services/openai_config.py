@@ -138,3 +138,28 @@ def create_async_client() -> AsyncOpenAI:
         base_url=base_url,
         timeout=get_openai_timeout_seconds(),
     )
+
+
+async def create_chat_completion(create, **kwargs):
+    """Retry with the newer output limit only when the provider requires it."""
+    try:
+        return await create(**kwargs)
+    except Exception as exc:
+        body = getattr(exc, "body", None)
+        error = body.get("error", body) if isinstance(body, dict) else {}
+        structured_match = (
+            isinstance(error, dict)
+            and error.get("code") == "unsupported_parameter"
+            and error.get("param") == "max_tokens"
+        )
+        message = str(exc).lower()
+        message_match = (
+            "unsupported parameter" in message
+            and "max_tokens" in message
+            and "max_completion_tokens" in message
+        )
+        if "max_tokens" not in kwargs or not (structured_match or message_match):
+            raise
+        retry_kwargs = dict(kwargs)
+        retry_kwargs["max_completion_tokens"] = retry_kwargs.pop("max_tokens")
+        return await create(**retry_kwargs)

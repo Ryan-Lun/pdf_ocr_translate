@@ -759,7 +759,8 @@ async def _translate_item(
             await rate_limiter.REALTIME_RATE_LIMITER.acquire_async(model_name, estimated_tokens)
             await asyncio.to_thread(_GLOBAL_SEMAPHORE.acquire)
             try:
-                response = await client.chat.completions.with_raw_response.create(
+                response = await openai_config.create_chat_completion(
+                    client.chat.completions.with_raw_response.create,
                     model=model_name,
                     messages=messages,
                     temperature=0,
@@ -863,7 +864,8 @@ async def _translate_chunk(
             await rate_limiter.REALTIME_RATE_LIMITER.acquire_async(model_name, estimated_tokens)
             await asyncio.to_thread(_GLOBAL_SEMAPHORE.acquire)
             try:
-                response = await client.chat.completions.with_raw_response.create(
+                response = await openai_config.create_chat_completion(
+                    client.chat.completions.with_raw_response.create,
                     model=model_name,
                     messages=[
                         {"role": "system", "content": prompt},
