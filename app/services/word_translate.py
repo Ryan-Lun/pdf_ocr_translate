@@ -2108,7 +2108,8 @@ class EnhancedWordTranslator:
                         expected_ids=[debug_custom_id],
                         extra_meta={"target_lang": target_lang, "source_lang": source_lang},
                     )
-                response = await self.client.chat.completions.create(
+                response = await openai_config.create_chat_completion(
+                    self.client.chat.completions.create,
                     model=self.translation_model,
                     messages=[
                         {"role": "system", "content": system_prompt},
@@ -2504,7 +2505,8 @@ class EnhancedWordTranslator:
                     expected_ids=expected_ids,
                     extra_meta={"target_lang": target_lang, "source_lang": source_lang},
                 )
-            response = await self.client.chat.completions.create(
+            response = await openai_config.create_chat_completion(
+                self.client.chat.completions.create,
                 model=self.translation_model,
                 messages=[
                     {"role": "system", "content": system_prompt},

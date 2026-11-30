@@ -333,7 +333,8 @@ async def post_edit_texts_batch(
     client = client_factory() if client_factory is not None else openai_config.create_async_client()
     raw_response = ""
     try:
-        response = await client.chat.completions.create(
+        response = await openai_config.create_chat_completion(
+            client.chat.completions.create,
             model=request_model,
             messages=[
                 {"role": "system", "content": POST_EDIT_SYSTEM_PROMPT},
